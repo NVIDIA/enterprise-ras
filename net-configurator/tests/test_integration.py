@@ -3,6 +3,7 @@
 """
 Integration tests for the complete config generation workflow.
 """
+import re
 import subprocess
 import yaml
 
@@ -12,7 +13,8 @@ import yaml
 # below intentionally target ONLY this subset. The arch-agnostic checks
 # (hosts-file present, group_vars valid YAML) run across ALL archs via
 # _all_inventory_archs() so structural breakage in any shipped arch is caught.
-COLLAPSED_CORE_ARCHS = ['2-4-3-200', '2-8-5-200', '2-8-9-400']
+COLLAPSED_CORE_ARCHS = ['2-2-1-NA', '2-2-3-400', '2-4-1-NA', '2-4-3-200', '2-4-5-400', '2-8-1-NA',
+                        '2-8-5-200', '2-8-5-400', '2-8-9-400']
 
 
 def _all_inventory_archs(project_root):
@@ -66,6 +68,15 @@ class TestPlaybookIntegration:
             content = hosts_file.read_text()
             assert '[core]' in content, f"[core] group missing in {deployment}"
             assert '[oob]' in content, f"[oob] group missing in {deployment}"
+
+    def test_collapsed_core_list_matches_committed_inventories(self, project_root):
+        """COLLAPSED_CORE_ARCHS is exactly the shipped archs whose hosts file has a
+        [core] group, so a new collapsed-core arch cannot silently skip the checks."""
+        with_core = sorted(
+            a for a in _all_inventory_archs(project_root)
+            if re.search(r"^\[core\]\s*$", (project_root / "output" / a / "default"
+                                            / "inventory" / "hosts").read_text(), re.M))
+        assert sorted(COLLAPSED_CORE_ARCHS) == with_core
 
     def test_template_files_exist(self, project_root):
         """Test that all required template files exist."""

@@ -76,54 +76,86 @@ def oob_asn(base, oob_idx):
 import re as _re
 from collections import defaultdict as _defaultdict
 
-# Hostname patterns for the switch tiers, used to reconstruct ASN groups from
-# the Nodes/Loopbacks switch names (validate_excel imports this — one source).
+# Hostname patterns for the switch tiers -- the LEGACY fallback used only when a
+# switch carries no Function-derived role (blank Function cell, issue #112 /
+# ADR-0057). validate_excel imports this -- one source.
 _GL_RE = _re.compile(r'^(?:gsl|gl)-plane([12])-', _re.IGNORECASE)
 _GS_RE = _re.compile(r'^gs-plane([12])-', _re.IGNORECASE)
+_ROLE_PLANE_RE = _re.compile(r'^(gsl|gl|gs)-plane([12])$')
 
 
-def partition_asn_groups(switch_names, ns_tiers=1):
-    """Partition switch hostnames into ASN-groups.
+def _role_from_hostname(name):
+    """Canonical switch role implied by a default-style hostname, else None."""
+    low = name.lower()
+    for prefix in ('core', 'csl', 'cl', 'cs'):
+        if low.startswith(prefix + '-'):
+            return prefix
+    m = _GL_RE.match(name)
+    if m:
+        return f"{low.split('-', 1)[0]}-plane{m.group(1)}"
+    m = _GS_RE.match(name)
+    if m:
+        return f'gs-plane{m.group(1)}'
+    return None
+
+
+def _asn_role(name, roles):
+    """Function-first role for ASN grouping; hostname only when Function is blank."""
+    role = str((roles or {}).get(name) or '').strip().lower()
+    if role == 'gsl':  # bare canonical without a plane: the name may still carry it
+        role = _role_from_hostname(name) or role
+    return role or _role_from_hostname(name)
+
+
+def partition_asn_groups(switch_names, ns_tiers=1, roles=None):
+    """Partition switches into ASN-groups.
+
+    ``roles`` maps hostname -> canonical role (the Function column resolved by
+    ``excel_parser.canonical_category``). It is authoritative: a switch whose
+    Function is ``core`` groups with the other core switches whatever its
+    hostname. A switch missing from ``roles`` (legacy workbook with a blank
+    Function) falls back to its hostname prefix (issue #112, ADR-0057).
 
     Members of a returned multi-element group MUST share one ASN (iBGP /
     shared-plane invariants); every other switch is its own singleton. Groups:
 
-      - converged core/csl (ns_tiers==1): all ``core-*`` / ``csl-*`` share the base
-      - collapsed GPU plane (<=2 leaves): the ``(g)?sl-planeN-*`` leaf-mate pair
-      - gs spine pair: ``gs-planeN-*``
+      - converged core/csl (ns_tiers==1): every ``core`` / ``csl`` / ``cl`` shares the base
+      - collapsed GPU plane (<=2 leaves): the ``gsl|gl-planeN`` leaf-mate pair
+      - gs spine pair: ``gs-planeN``
 
-    Dedicated ``cl-*`` / ``cs-*`` leaves+spines (ns_tiers>1), spined-plane GPU
-    leaves (>2 in a plane), and L3 ``oob-switch-*`` are singletons.
+    Dedicated ``csl`` / ``cl`` / ``cs`` leaves+spines (ns_tiers>1), spined-plane
+    GPU leaves (>2 in a plane), and L3 ``oob-switch`` are singletons.
 
     Returns a list of lists of hostnames (input order preserved within a group).
     """
     ns_tiers = int(ns_tiers or 1)
     names = [str(n).strip() for n in switch_names if n and str(n).strip()]
-    plane_leaf_counts = _defaultdict(int)
-    for n in names:
-        m = _GL_RE.match(n)
+    resolved = {n: _asn_role(n, roles) for n in names}
+    planes = {}
+    for n, role in resolved.items():
+        m = _ROLE_PLANE_RE.match(role or '')
         if m:
-            plane_leaf_counts[int(m.group(1))] += 1
+            planes[n] = (m.group(1), int(m.group(2)))
+    plane_leaf_counts = _defaultdict(int)
+    for tier, plane in planes.values():
+        if tier in ('gsl', 'gl'):
+            plane_leaf_counts[plane] += 1
 
     groups = {}  # key -> [names]  (dict preserves first-seen order)
     for n in names:
-        low = n.lower()
-        m_gl = _GL_RE.match(n)
-        m_gs = _GS_RE.match(n)
-        if low.startswith('core-'):
+        role = resolved[n]
+        tier, plane = planes.get(n, (None, None))
+        if role == 'core':
             key = 'converged-core'
-        elif low.startswith('csl-') or low.startswith('cl-'):
+        elif role in ('csl', 'cl'):
             # Converged (share the base, iBGP) at ns_tiers==1; unique dedicated
             # N/S leaves at ns_tiers>1.
             key = 'converged-core' if ns_tiers == 1 else f'single::{n}'
-        elif low.startswith('cs-'):
-            key = f'single::{n}'
-        elif m_gl:
-            plane = int(m_gl.group(1))
+        elif tier in ('gsl', 'gl'):
             key = f'gpu-plane{plane}' if plane_leaf_counts[plane] <= 2 else f'single::{n}'
-        elif m_gs:
-            key = f'gs-plane{int(m_gs.group(1))}'
-        else:  # oob-switch-*, or anything unrecognized -> its own ASN
+        elif tier == 'gs':
+            key = f'gs-plane{plane}'
+        else:  # cs, oob-switch, or anything unrecognized -> its own ASN
             key = f'single::{n}'
         groups.setdefault(key, []).append(n)
     return list(groups.values())

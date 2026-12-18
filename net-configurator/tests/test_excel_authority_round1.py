@@ -24,6 +24,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
+import isolated_tree  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 PARSER = REPO / "scripts" / "excel_parser.py"
@@ -43,38 +44,22 @@ pytestmark = pytest.mark.skipif(
 
 # ---------------------------------------------------------------- harness ---
 
-def _site_dirs(site):
-    return (REPO / "input" / ARCH / site), (REPO / "output" / ARCH / site)
-
-
 @pytest.fixture
-def gen(request):
+def gen(tmp_path):
     """Build a scratch site from the shipped workbook, mutate it, run the real
-    parser, and hand back (stdout+stderr, inventory_dir). Cleans up both the
-    input and output site trees afterwards (non-default sites are gitignored)."""
-    made = []
+    parser, and hand back (CompletedProcess, inventory_dir). The site lives in a
+    private tree under `tmp_path`, never the shared `input/` (ADR-0137)."""
+    root = isolated_tree.parser_tree(tmp_path)
 
     def _run(site, mutate=None):
-        in_dir, out_dir = _site_dirs(site)
-        made.append((in_dir, out_dir))
-        in_dir.mkdir(parents=True, exist_ok=True)
-        dst = in_dir / f"{ARCH}.xlsx"
-        shutil.copy2(BASE, dst)
+        dst = isolated_tree.seed_site(root, ARCH, site)
         if mutate is not None:
             wb = openpyxl.load_workbook(dst)
             mutate(wb)
             wb.save(dst)
-        p = subprocess.run(
-            [sys.executable, str(PARSER), "--arch", ARCH, "--site", site,
-             "--skip-validate"],
-            capture_output=True, text=True, cwd=str(REPO))
-        return p, (out_dir / "inventory")
+        return isolated_tree.run_parser(root, ARCH, site, "--skip-validate")
 
-    yield _run
-
-    for in_dir, out_dir in made:
-        shutil.rmtree(in_dir, ignore_errors=True)
-        shutil.rmtree(out_dir, ignore_errors=True)
+    return _run
 
 
 def _yaml(path):

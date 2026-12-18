@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
 # NVUE CLI Configuration for csl-02
-# Generated: 2026-09-18T13:11:50Z
+# Generated: 2026-12-14T14:33:54Z
 # Format: NVUE CLI commands (Simplified with Pure Jinja2)
 
 #============================================================================
@@ -334,6 +334,7 @@ nv set vrf EXIT loopback ip address 172.16.176.184/32
 nv set vrf EXIT router bgp address-family ipv4-unicast state enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast redistribute connected state enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast route-export to-evpn state enabled
+nv set vrf EXIT router bgp address-family ipv4-unicast route-export to-evpn skip-evpn-imported enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast route-import from-vrf state enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast route-import from-vrf list INBAND
 nv set vrf EXIT router bgp address-family ipv4-unicast route-import from-vrf list OOB
@@ -370,6 +371,7 @@ nv set vrf INBAND loopback ip address 172.16.176.168/32
 nv set vrf INBAND router bgp address-family ipv4-unicast state enabled
 nv set vrf INBAND router bgp address-family ipv4-unicast redistribute connected state enabled
 nv set vrf INBAND router bgp address-family ipv4-unicast route-export to-evpn state enabled
+nv set vrf INBAND router bgp address-family ipv4-unicast route-export to-evpn skip-evpn-imported enabled
 nv set vrf INBAND router bgp address-family ipv4-unicast route-import from-vrf state enabled
 nv set vrf INBAND router bgp address-family ipv4-unicast route-import from-vrf list EXIT
 nv set vrf INBAND router bgp address-family ipv4-unicast route-import from-vrf route-map INBAND_FILTER
@@ -393,6 +395,7 @@ nv set vrf OOB loopback ip address 172.16.176.152/32
 nv set vrf OOB router bgp address-family ipv4-unicast state enabled
 nv set vrf OOB router bgp address-family ipv4-unicast redistribute connected state enabled
 nv set vrf OOB router bgp address-family ipv4-unicast route-export to-evpn state enabled
+nv set vrf OOB router bgp address-family ipv4-unicast route-export to-evpn skip-evpn-imported enabled
 nv set vrf OOB router bgp address-family ipv4-unicast route-import from-vrf state enabled
 nv set vrf OOB router bgp address-family ipv4-unicast route-import from-vrf list EXIT
 nv set vrf OOB router bgp address-family ipv4-unicast route-import from-vrf route-map OOB_FILTER
@@ -553,6 +556,9 @@ nv set system message pre-login '###############################################
 nv set system message post-login '####################################################################
 #       You are successfully logged in to: csl-02 - site: default / arch: 2-8-9-400-SP
 ####################################################################'
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
 nv set system ssh-server state enabled
 nv set system telemetry state enabled
 nv set system telemetry histogram counter bin-min-boundary 3552

@@ -34,12 +34,13 @@ from intake_reader import (  # noqa: E402
     column_map, find_section, header_row,
 )
 from intake_layout import host_row_groups  # noqa: E402
+import port_disabled  # noqa: E402
 
 # Legacy `Wire Map` header row, in order.
 WIRE_MAP_HEADERS = [
     "Display in Air", "System Name (A)", "Port (A)", "Port Side (A)",
     "Cable Split (A)", "System Name (B)", "Port (B)", "Port Side (B)",
-    "Cable Split (B)", "Network Profile",
+    "Cable Split (B)", "Network Profile", "Port Disabled",
 ]
 
 # Legacy `Wire Map` column -> intake `Wiremap` column. The inverse of
@@ -57,6 +58,7 @@ _WIRE_MAP_FROM_INTAKE = {
     "Port Side (B)": "port side (z)",
     "Cable Split (B)": "cable split (z)",
     "Network Profile": "network profile",
+    "Port Disabled": "port disabled",
 }
 
 # Legacy `VLANs` section header row, in order.
@@ -174,6 +176,35 @@ def _rows_below(ws, first_row, key_col=1):
     return out
 
 
+# A host-to-switch link may be authored with either endpoint on side A. The
+# legacy view presents it host-first, so every reader of `Wire Map` sees the
+# same row whichever way it was typed (ERA-209, ADR-0148).
+_SIDE_SWAP = {
+    f"{field} ({a})": f"{field} ({b})"
+    for field in ("system name", "port", "port side", "cable split")
+    for a, b in (("a", "z"), ("z", "a"))
+}
+_PORT_COLUMNS = ("port (a)", "port (z)")
+
+
+def _endpoint_names(wb):
+    """(switch names, host names): Switch Data `Name` and Host Data `System Name`."""
+    found = []
+    for sheet, key in (("Switch Data", "name"), ("Host Data", "system name")):
+        names = set()
+        if sheet in wb.sheetnames:
+            ws = wb[sheet]
+            col = column_map(ws).get(key)
+            if col:
+                for r in range(header_row(ws) + 1, ws.max_row + 1):
+                    value = ws.cell(r, col).value
+                    if value and str(value).strip():
+                        names.add(str(value).strip())
+        found.append(names)
+    switches, hosts = found
+    return switches - hosts, hosts - switches
+
+
 def _build_wire_map(wb, origins=None):
     src = wb["Wiremap"]
     cols = column_map(src)
@@ -185,15 +216,39 @@ def _build_wire_map(wb, origins=None):
     for c, name in enumerate(WIRE_MAP_HEADERS, start=1):
         dst.cell(1, c, name)
 
+    from utils import canonical_swp_port, classify_net_profile, is_bside_sentinel
+    switch_names, host_names = _endpoint_names(wb)
+    a_col = cols.get("system name (a)")
+    z_col = cols.get("system name (z)")
+    pd_col = cols.get("port disabled")
     out_row = 2
     for r in range(start, src.max_row + 1):
-        a_col = cols.get("system name (a)")
-        if not a_col or not src.cell(r, a_col).value:
-            continue                      # not a link — same rule as the converter
+        # ADR-0143 Q2(b): a Z-only `Port Disabled = Yes` row is presented as
+        # its A-only twin, so it keeps its profile config. Any other blank-A
+        # row is not a link — same rule as the converter.
+        z_only_disabled = bool(
+            a_col and z_col and pd_col and not src.cell(r, a_col).value
+            and src.cell(r, z_col).value
+            and port_disabled.parse_value(src.cell(r, pd_col).value) is True)
+        if not z_only_disabled and (not a_col or not src.cell(r, a_col).value):
+            continue
+        name_a = str(src.cell(r, a_col).value).strip()
+        name_z = str(src.cell(r, z_col).value or "").strip() if z_col else ""
+        prof_col = cols.get("network profile")
+        profile = str(src.cell(r, prof_col).value or "") if prof_col else ""
+        host_on_z = (name_a in switch_names and name_z in host_names
+                     and classify_net_profile(profile) != "unknown"
+                     and not is_bside_sentinel(name_z))
         for c, legacy_name in enumerate(WIRE_MAP_HEADERS, start=1):
-            src_col = cols.get(_WIRE_MAP_FROM_INTAKE[legacy_name])
+            intake_name = _WIRE_MAP_FROM_INTAKE[legacy_name]
+            if host_on_z or z_only_disabled:
+                intake_name = _SIDE_SWAP.get(intake_name, intake_name)
+            src_col = cols.get(intake_name)
             if src_col:
-                dst.cell(out_row, c, src.cell(r, src_col).value)
+                value = src.cell(r, src_col).value
+                if intake_name in _PORT_COLUMNS:
+                    value = canonical_swp_port(value)
+                dst.cell(out_row, c, value)
         _record(origins, "Wire Map", out_row, "Wiremap", r, col_origin)
         out_row += 1
     return dst
@@ -291,6 +346,7 @@ def _build_air_only(wb, version_images, air_subnet):
 NODES_HEADERS = [
     "Function", "Name", "OOB VLAN", "Type", "MAC Address for ZTP",
     "Mgmt IP Address", "Prefix", "Gateway", "ZTP", "Enabled", "Notes",
+    "OOB in",
 ]
 
 # Legacy `Nodes` column -> intake `Switch Data` column (normalised).
@@ -300,7 +356,7 @@ _NODES_FROM_SWITCH_DATA = {
     "MAC Address for ZTP": "ztp mac address",
     "Mgmt IP Address": "mgmt ip", "Prefix": "prefix",
     "Gateway": "mgmt gateway", "ZTP": "ztp", "Enabled": "enabled",
-    "Notes": "notes",
+    "Notes": "notes", "OOB in": "oob in",
 }
 
 # Legacy `Nodes` column -> intake `Host Data` column (normalised).
@@ -308,7 +364,7 @@ _NODES_FROM_HOST_DATA = {
     "Function": "function", "Name": "system name", "OOB VLAN": "oob vlan",
     "Type": "type", "MAC Address for ZTP": "mac address",
     "Mgmt IP Address": "ip", "Prefix": "prefix", "Gateway": "gateway",
-    "ZTP": "ztp", "Enabled": "enabled", "Notes": "notes",
+    "ZTP": "ztp", "Enabled": "enabled", "Notes": "notes", "OOB in": None,
 }
 
 

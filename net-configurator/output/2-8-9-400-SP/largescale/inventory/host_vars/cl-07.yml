@@ -74,12 +74,12 @@ prefix_list:
     match: 172.16.176.0/24
     max_len: '32'
   - id: '30'
-    match: 192.168.200.0/24
+    match: 192.168.200.0/22
     max_len: '32'
 - id: OOB_HOSTS
   rule:
   - id: '10'
-    match: 192.168.200.0/24
+    match: 192.168.200.0/22
     max_len: '32'
 - id: LOCAL_OOB_LOOPBACK
   rule:
@@ -94,7 +94,7 @@ prefix_list:
 - id: OOB_PREFIXES
   rule:
   - id: '10'
-    match: 192.168.200.0/24
+    match: 192.168.200.0/22
     max_len: '32'
   - id: '20'
     match: 172.16.176.157/32

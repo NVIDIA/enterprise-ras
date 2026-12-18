@@ -62,7 +62,7 @@ def test_readme_tested_rows_are_matrix_rows():
 
 def test_both_tables_name_every_shipped_arch():
     shipped = _shipped_archs()
-    assert len(shipped) == 8, shipped
+    assert len(shipped) == 12, shipped
     for path, heading in ((README, "### Tested"),
                           (MATRIX, "## Tested features")):
         assert _archs(_table_after(path, heading)[0]) == shipped, path.name

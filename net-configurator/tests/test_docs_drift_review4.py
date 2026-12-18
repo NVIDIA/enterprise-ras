@@ -36,7 +36,7 @@ def _block(text, start, end):
      _block((DOCS / "AIR_DEPLOYMENT_GUIDE.md").read_text(), "Replace `{ARCH}` with one of", "\n\n")),
 ])
 def test_arch_lists_name_every_supported_arch(where, text):
-    named = set(re.findall(r"\b\d-\d-\d-\d{3}(?:-SP)?\b", text))
+    named = set(re.findall(r"\b\d-\d-\d-(?:\d{3}(?:-SP)?|NA)\b", text))
     assert set(VALID_ARCHS) - named == set(), f"{where} omits archs"
 
 
@@ -133,9 +133,9 @@ def test_become_password_docs_name_every_target_that_still_prompts():
     assert {t for t in targets if f"`{t}`" not in row and f"make {t}" not in row} == set()
 
 
-def test_validate_all_troubleshooting_lists_five_phases():
+def test_validate_all_troubleshooting_lists_seven_phases():
     para = _block(README, "After deploying, `make validate-all`", "```bash")
-    assert "five" in para and "switch health" in para
+    assert "seven" in para and "switch health" in para and "LLDP" in para
 
 
 def test_make_docs_lists_excel_guide_and_security():
@@ -156,8 +156,13 @@ def test_cumulus_floor_doc_says_it_is_not_checked():
 # F1
 def test_security_checklist_names_the_real_argv_exposures():
     sec = (ROOT / "SECURITY.md").read_text()
-    item = next(line for line in sec.splitlines() if "not shared with untrusted local users" in line)
-    assert "ProxyCommand" in item and "restart-ldap-switches" in item
+    item = next(line for line in sec.splitlines()
+                if line.startswith("- [ ]") and "no untrusted local users" in line)
+    # ADR-0145 removed the controller/jump argv exposures, and ERA-213 took the
+    # LDAP user password off argv (stdin / protected file); the checklist names
+    # the one that remains on configured hosts (ERA-248).
+    assert "push-switch-configs" in item and "setup-oob-server" not in item
+    assert "ProxyCommand" not in item
     assert "some playbook tasks pass passwords to `sshpass` via CLI args" not in item
 
 

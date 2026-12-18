@@ -24,6 +24,7 @@ import base64
 import datetime as _dt
 import ipaddress
 import json
+import re
 import shlex
 import shutil
 import ssl
@@ -43,12 +44,14 @@ from concurrent.futures import ThreadPoolExecutor
 
 from airlib.api import (
     check_topology_images,
+    create_file_instruction,
     create_node_instruction,
     create_service_for_node,
     create_ssh_service_for_node,
     delete_simulation,
     get_resource_budget,
     import_topology,
+    list_image_names,
     list_simulations,
     poll_until_loaded,
     prefetch_node_ids,
@@ -79,6 +82,11 @@ from oob_reserved import (
 )
 
 console = Console()
+
+# Exit status when the operator declines (or cannot answer) the duplicate-sim
+# prompt. Distinct from success and from airlib's EXIT_CONFIG/SSH/API (1/2/3)
+# so a Make wrapper stops before SSH/ZTP instead of reusing an earlier run.
+EXIT_CANCELLED = 4
 
 # ---------------------------------------------------------------------------
 # Air-mgmt plane addressing
@@ -338,6 +346,44 @@ def update_host_vars(
         inventory_yaml.dump(data, f, default_flow_style=False, sort_keys=False)
 
 
+def clear_host_vars_endpoint(inv_dir: Path, node_name: str) -> None:
+    """Drop a node's Air SSH endpoint (`ansible_host`/`ansible_port`).
+
+    Run when a new simulation is created, so until this run writes the new
+    endpoint nothing (air-ssh-check, switch-ztp-deploy) reaches the previous
+    simulation through it (ERA-255).
+    """
+    path = inv_dir / "host_vars" / f"{node_name}.yml"
+    if not path.exists():
+        return
+    with open(path) as f:
+        data = inventory_yaml.load(f) or {}
+    if "ansible_host" not in data and "ansible_port" not in data:
+        return
+    data.pop("ansible_host", None)
+    data.pop("ansible_port", None)
+    with open(path, "w") as f:
+        f.write("---\n")
+        inventory_yaml.dump(data, f, default_flow_style=False, sort_keys=False)
+
+
+def save_status_page_url(inv_dir: Path, host: str, port: int | str) -> str | None:
+    """Write the Air HTTP service URL into group_vars/all/main.yml as `status_page_url`.
+
+    Returns the URL, or None when the site has no main.yml.
+    """
+    status_page_url = f"http://{host}:{port}"
+    main_yml_path = inv_dir / "group_vars" / "all" / "main.yml"
+    if not main_yml_path.exists():
+        return None
+    with open(main_yml_path) as f:
+        inv_data = inventory_yaml.load(f) or {}
+    inv_data["status_page_url"] = status_page_url
+    with open(main_yml_path, "w") as f:
+        inventory_yaml.dump(inv_data, f, default_flow_style=False, sort_keys=False)
+    return status_page_url
+
+
 # ---------------------------------------------------------------------------
 # Mode-aware infra-node resolver
 # ---------------------------------------------------------------------------
@@ -386,6 +432,92 @@ def _resolve_infra_nodes(topology_json: dict) -> dict:
 # ---------------------------------------------------------------------------
 # air-oob-switch Node Instructions
 # ---------------------------------------------------------------------------
+
+AIR_OOB_BRIDGE_ATTEMPTS = 6
+AIR_OOB_BRIDGE_RETRY_DELAY_S = 20
+
+_AIR_OOB_BRIDGE_VERIFY_PY = """\
+import json, sys
+expected = json.loads(sys.argv[1])
+masters = {l["ifname"]: l.get("master") for l in json.loads(sys.argv[2] or "[]")}
+pvids = {}
+for entry in json.loads(sys.argv[3] or "[]"):
+    for v in entry.get("vlans", []):
+        if "PVID" in v.get("flags", []):
+            pvids[entry["ifname"]] = v["vlan"]
+bad = []
+for port, pvid in expected.items():
+    if masters.get(port) != "br_default":
+        bad.append(f"{port} is not a member of br_default")
+    elif pvids.get(port) != pvid:
+        bad.append(f"{port} has PVID {pvids.get(port)}, expected {pvid}")
+for msg in bad:
+    print(f"air-oob-bridge: {msg}", file=sys.stderr)
+sys.exit(1 if bad else 0)
+"""
+
+
+def build_air_oob_bridge_commands(
+    air_mgmt_ports: list[str], vlan_ports: dict[int, list[str]],
+) -> list[str]:
+    """NI commands that configure br_default on air-oob-switch and prove it.
+
+    The first `nv config apply` can race boot networking (ifreload exits 89)
+    and NVUE rolls the bridge back, so the whole transaction is restaged and
+    applied up to AIR_OOB_BRIDGE_ATTEMPTS times, logging each attempt's exit
+    code. Success requires every
+    intended port to be a kernel member of br_default with its intended PVID
+    (1 for air-mgmt, the access VLAN otherwise); otherwise the NI exits 1.
+    Shared with generate-node-instructions.py so both emitters match.
+    """
+    nv = [
+        "nv set system hostname air-oob-switch",
+        "nv set bridge domain br_default type vlan-aware",
+    ]
+    expected: dict[str, int] = {}
+    if air_mgmt_ports:
+        nv.append(f"nv set interface {','.join(air_mgmt_ports)} bridge domain br_default")
+        expected.update({p: 1 for p in air_mgmt_ports})
+    for vlan_id in sorted(vlan_ports):
+        port_list = ",".join(vlan_ports[vlan_id])
+        nv.append(f"nv set bridge domain br_default vlan {vlan_id}")
+        nv.append(f"nv set interface {port_list} bridge domain br_default access {vlan_id}")
+        expected.update({p: vlan_id for p in vlan_ports[vlan_id]})
+    nv.append("nv config apply -y")
+
+    n = AIR_OOB_BRIDGE_ATTEMPTS
+    transaction = "\n".join(f"    {c}" for c in nv)
+    script = f"""\
+expected='{json.dumps(expected)}'
+verify() {{
+  python3 - "$expected" "$(bridge -j link show)" "$(bridge -j vlan show)" <<'PY'
+{_AIR_OOB_BRIDGE_VERIFY_PY}PY
+}}
+ok=0
+for attempt in $(seq 1 {n}); do
+  (
+    set -e
+{transaction}
+  )
+  rc=$?
+  echo "air-oob-bridge: attempt $attempt/{n}: NVUE bridge transaction exited $rc" >&2
+  if [ "$rc" -eq 0 ]; then
+    if verify; then ok=1; break; fi
+    echo "air-oob-bridge: attempt $attempt/{n}: applied, but the kernel bridge does not match" >&2
+  fi
+  [ "$attempt" -lt {n} ] || break
+  nv config detach >/dev/null 2>&1 || true
+  sleep {AIR_OOB_BRIDGE_RETRY_DELAY_S}
+done
+if [ "$ok" != 1 ]; then
+  echo "air-oob-bridge: FAILED - br_default is not as intended after {n} attempts" >&2
+  exit 1
+fi
+echo "air-oob-bridge: OK - {len(expected)} ports in br_default with intended PVIDs"
+"""
+    b64 = base64.b64encode(script.encode()).decode()
+    return [f"bash -c \"$(echo '{b64}' | base64 -d)\""]
+
 
 def _inject_air_oob_instructions(
     client: httpx.Client,
@@ -455,29 +587,10 @@ def _inject_air_oob_instructions(
         # Everything else (switch eth0s) → air-mgmt (untagged)
         air_mgmt_ports.append(swp)
 
-    # Build NVUE commands
-    commands = [
-        "nv set system hostname air-oob-switch",
-        "nv set bridge domain br_default type vlan-aware",
-    ]
-
-    # Air-mgmt ports (untagged)
-    if air_mgmt_ports:
-        port_list = ",".join(air_mgmt_ports)
-        commands.append(f"nv set interface {port_list} bridge domain br_default")
-
-    # VLAN ports (access per VLAN)
-    for vlan_id in sorted(vlan_ports):
-        port_list = ",".join(vlan_ports[vlan_id])
-        commands.append(f"nv set bridge domain br_default vlan {vlan_id}")
-        commands.append(f"nv set interface {port_list} bridge domain br_default access {vlan_id}")
-
-    commands.append("nv config apply -y")
-
     create_node_instruction(
         client, base_url, token, sim_id,
         node_name="air-oob-switch",
-        commands=commands,
+        commands=build_air_oob_bridge_commands(air_mgmt_ports, vlan_ports),
         name="air-oob-switch-vlan-bridge",
         wait_for_network=False,
     )
@@ -1532,10 +1645,17 @@ def _render_server_netplan(node_name: str, dev: dict, common: dict) -> str:
                 if iface not in assigned:
                     cfg["network"]["ethernets"][iface] = {"dhcp4": False, "optional": True}
         else:
-            # Single-plane: existing logic — PBR on first GPU NIC only
+            # Single-plane (ERA-242, ADR-0176): every addressed NIC gets a /32
+            # source rule and its own default table, as dual-plane does, so
+            # arp_filter=1 resolves each address to the NIC that owns it.
+            # Tables count up from gpu_vlan, skipping bond0's table and the
+            # kernel's local/main/default tables.
             gpu_network = common.get("gpu_network", "")
             gpu_gateway = common.get("gpu_gateway", "")
             gpu_vlan = int(common.get("gpu_vlan", 900))
+            taken = {int(common.get("cpu_vlan", 300)), 253, 254, 255}
+            gpu_tables = [t for t in range(gpu_vlan, gpu_vlan + len(gpu_ips) + len(taken))
+                          if t not in taken][:len(gpu_ips)]
             for idx, iface in enumerate(gpu_ifaces):
                 if idx < len(gpu_ips):
                     entry = {
@@ -1543,10 +1663,11 @@ def _render_server_netplan(node_name: str, dev: dict, common: dict) -> str:
                         "optional": True,
                         "addresses": [gpu_ips[idx]],
                     }
-                    # PBR on first GPU interface only (one rule per subnet)
-                    if idx == 0 and gpu_network and gpu_gateway:
-                        entry["routing-policy"] = [{"from": gpu_network, "table": gpu_vlan}]
-                        entry["routes"] = [{"to": "0.0.0.0/0", "via": gpu_gateway, "table": gpu_vlan}]
+                    if gpu_network and gpu_gateway:
+                        src = gpu_ips[idx].split("/")[0]
+                        table = gpu_tables[idx]
+                        entry["routing-policy"] = [{"from": f"{src}/32", "table": table}]
+                        entry["routes"] = [{"to": "0.0.0.0/0", "via": gpu_gateway, "table": table}]
                     cfg["network"]["ethernets"][iface] = entry
                 else:
                     cfg["network"]["ethernets"][iface] = {"dhcp4": False, "optional": True}
@@ -1622,8 +1743,10 @@ def _render_server_netplan(node_name: str, dev: dict, common: dict) -> str:
 
         bond_ip1 = dev.get("bond_ip1") or ""
         bond_ip2 = dev.get("bond_ip2") or ""
-        if len(data) >= 2 and bond_ip1:
-            _add_storage_bond("bond0", [data[0], data[1]], bond_ip1, storage_vlan)
+        # ADR-0125: with storage MH off a server may author a single leg.
+        bond0_min = 2 if common.get("storage_multihoming_enabled", True) else 1
+        if len(data) >= bond0_min and bond_ip1:
+            _add_storage_bond("bond0", data[:2], bond_ip1, storage_vlan)
         if len(data) >= 4 and bond_ip2:
             # Distinct table id for bond1 so its default route doesn't collide.
             _add_storage_bond("bond1", [data[2], data[3]], bond_ip2, storage_vlan + 1)
@@ -1661,6 +1784,38 @@ def _render_server_netplan(node_name: str, dev: dict, common: dict) -> str:
 # generate-node-instructions.py imports this.
 SWITCH_HOST_PREFIXES = ("core-", "csl-", "cl-", "cs-", "gsl-", "gl-", "gs-", "oob-switch-", "rack-oob-")
 SERVER_NI_SKIP_PREFIXES = SWITCH_HOST_PREFIXES + ("oob-server", "dhcp-", "cust-net-edge", "air-oob")
+# Air-only Ubuntu nodes with their own instructions: not in the inventory's
+# `devices`, so --server-config does not configure them.
+AIR_INFRA_HOST_PREFIXES = ("ext-storage", "external-", "utility")
+# Infrastructure nodes --server-config never configures, matched by name.
+# Servers are told apart from switches by the topology's OS, not by hostname
+# prefix, so a compute host named like a switch is still required (ERA-255).
+# Infrastructure nodes the topology generator adds, by identity (ERA-255): an
+# exact name or a generator-numbered series. A server the inventory declares
+# under `devices` is never infrastructure, whatever its name.
+SERVER_CONFIG_INFRA_NODES = frozenset({
+    "oob-server", "dhcp-oob", "dhcp-edge", "utility", "external-conn", "external-dhcp",
+})
+SERVER_CONFIG_INFRA_SERIES = re.compile(r"(oob-server|cust-net-edge|ext-storage)-\d+|air-oob-switch")
+
+
+def _is_infra_node(name: str) -> bool:
+    return name in SERVER_CONFIG_INFRA_NODES or bool(SERVER_CONFIG_INFRA_SERIES.fullmatch(name))
+
+
+def _is_cumulus_node(node: dict, image_names: dict | None = None) -> bool:
+    """A topology node runs Cumulus; its `os` may be an Air image id, which
+    `image_names` (list_image_names) resolves to the image name."""
+    ref = str(node.get("os") or "")
+    return "cumulus" in (image_names or {}).get(ref, ref).lower()
+
+
+# Jump hosts air-ssh-check may select (its JUMP_HOSTS_L2/L3 and dhcp-edge);
+# a new simulation drops all their endpoints, not only the ones it recreates.
+JUMP_HOST_CANDIDATES = ("oob-server-01", "dhcp-oob", "dhcp-edge", "utility", "external-conn", "external-dhcp")
+# Cumulus nodes in the topology that get no generated switch config: the
+# customer-side edge and the Air OOB bridge switch have their own instructions.
+NOZTP_SWITCH_EXCLUDE = re.compile(r"cust-net-edge-\d+|air-oob-switch")
 
 
 def build_server_ni_commands(node_name: str, dev: dict, common: dict) -> list[str]:
@@ -1749,6 +1904,7 @@ def _inject_server_full_config(
     sim_id: str,
     inv_dir: Path,
     topology_json: dict,
+    image_names: dict | None = None,
 ) -> int:
     """Inject full server configuration (hostname + netplan + lldp) via Node Instructions.
 
@@ -1756,26 +1912,32 @@ def _inject_server_full_config(
     Each server gets a single Node Instruction that configures everything on first boot.
     """
     main_yml = inv_dir / "group_vars" / "all" / "main.yml"
-    if not main_yml.exists():
-        return 0
-    with open(main_yml) as f:
-        all_vars = inventory_yaml.load(f) or {}
-    devices = all_vars.get("devices", {})
-    common = all_vars.get("common", {})
-    if not devices:
-        return 0
+    all_vars = {}
+    if main_yml.exists():
+        with open(main_yml) as f:
+            all_vars = inventory_yaml.load(f) or {}
+    devices = all_vars.get("devices") or {}
+    common = all_vars.get("common") or {}
 
-    topo_nodes = set(topology_json.get("content", {}).get("nodes", {}).keys())
+    # Every server the topology boots must get its config (ERA-255): the
+    # expected set comes from the topology, so a missing or partial inventory
+    # fails instead of shrinking the set.
+    topo = topology_json.get("content", {}).get("nodes", {})
+    expected = {n for n, node in topo.items()
+                if not _is_cumulus_node(node, image_names)
+                and (n in devices or not _is_infra_node(n))}
+    names = sorted(expected)
 
     jobs = []
-    for node_name, dev in sorted(devices.items()):
-        if node_name not in topo_nodes:
+    failed: dict[str, str] = {}
+    for node_name in names:
+        dev = devices.get(node_name)
+        if not dev:
+            failed[node_name] = f"no entry under `devices` in {main_yml}"
             continue
-        if any(node_name.startswith(p) for p in SERVER_NI_SKIP_PREFIXES):
-            continue
-
         commands = build_server_ni_commands(node_name, dev, common)
         if not commands:
+            failed[node_name] = "nothing to configure (no eth0_ip in the inventory)"
             continue
         jobs.append({
             "node_name": node_name,
@@ -1784,12 +1946,62 @@ def _inject_server_full_config(
             "wait_for_network": False,
         })
 
-    return _parallel_create_nis(client, base_url, token, sim_id, jobs)
+    try:
+        _parallel_create_nis(client, base_url, token, sim_id, jobs)
+    except NodeInstructionError as exc:
+        failed.update(exc.failed)
+    if failed:
+        raise NodeInstructionError("Server config", failed, len(names))
+    return len(names)
 
 
 # ---------------------------------------------------------------------------
 # No-ZTP switch configuration via Node Instructions
 # ---------------------------------------------------------------------------
+
+class NodeInstructionError(AirAPIError):
+    """Required Node Instructions were not acknowledged for some nodes.
+
+    ``failed`` maps each node name to the reason, so callers can merge the
+    nodes they rejected locally (e.g. a missing config file) into one error.
+    """
+
+    def __init__(self, what: str, failed: dict[str, str], total: int):
+        self.failed = dict(failed)
+        detail = "\n".join(f"    {n}: {r}" for n, r in sorted(self.failed.items()))
+        super().__init__(
+            f"{what}: {len(self.failed)} of {total} nodes have no acknowledged "
+            f"Node Instructions:\n{detail}"
+        )
+
+
+def _instruction_node_id(resp) -> str | None:
+    """The node id an Air instruction response names (`node`, or v1's
+    `simulation_node`; an id, a nested object or a resource URL)."""
+    if not isinstance(resp, dict):
+        return None
+    node = resp.get("node", resp.get("simulation_node"))
+    if isinstance(node, dict):
+        node = node.get("id")
+    if isinstance(node, str) and "/" in node:
+        node = node.rstrip("/").rsplit("/", 1)[-1]
+    return None if node is None else str(node)
+
+
+def _check_instruction_node(resp, node_name: str, node_id: str) -> None:
+    """An HTTP success is not an acknowledgement unless the reply is an
+    instruction (it has an `id` and no error) for the node it was posted to
+    (ERA-255)."""
+    if not isinstance(resp, dict) or not resp.get("id") or resp.get("error") or resp.get("errors"):
+        raise AirAPIError(
+            f"Air's reply for the {node_name} instruction is not an instruction "
+            f"record: {str(resp)[:200]}")
+    got = _instruction_node_id(resp)
+    if got != str(node_id):
+        raise AirAPIError(
+            f"Air acknowledged the instruction for {node_name} with node "
+            f"{got if got is not None else 'missing'}, not {node_id}")
+
 
 def _parallel_create_nis(
     client: httpx.Client,
@@ -1800,42 +2012,71 @@ def _parallel_create_nis(
     *,
     max_workers: int = 12,
     best_effort: bool = False,
+    acknowledged: dict[str, list[str]] | None = None,
 ) -> int:
     """POST many Node Instructions concurrently. Returns the count that succeeded.
 
     ``jobs`` is a list of dicts forwarded as create_node_instruction kwargs
-    (node_name, commands, name, wait_for_network, reachability_ip). The node
+    (node_name, commands, name, wait_for_network, reachability_ip), or a
+    node_name plus an ordered ``instructions`` list of such dicts, where an
+    ``executor: file`` entry carries ``files`` and ``post_commands``. The node
     name->id cache is warmed once up front so the threads don't race to fetch
     it. httpx.Client is safe to share across threads. ``best_effort`` swallows
-    per-node errors (matches the old disable-unattended behavior); otherwise the
-    failing node name is logged.
+    per-node errors (matches the old disable-unattended behavior); otherwise,
+    once every job has been tried, NodeInstructionError names each failed node.
+    ``acknowledged``, if given, receives node name -> acknowledged instruction ids.
     """
     if not jobs:
         return 0
     # Warm the per-sim node-id cache once (single fetch) before fanning out.
-    prefetch_node_ids(client, base_url, token, sim_id)
+    node_ids = prefetch_node_ids(client, base_url, token, sim_id)
+    if node_ids is None:
+        node_ids = {}
 
     def _one(job: dict):
         try:
-            create_node_instruction(
-                client, base_url, token, sim_id,
-                node_name=job["node_name"],
-                commands=job["commands"],
-                name=job.get("name", ""),
-                wait_for_network=job.get("wait_for_network", False),
-                reachability_ip=job.get("reachability_ip"),
-            )
-            return (job["node_name"], None)
+            node_id = node_ids.get(job["node_name"])
+            if not node_id:
+                raise AirAPIError(f"{job['node_name']} is not a node of simulation {sim_id}")
+            # A job is one shell NI, or an ordered list of `instructions`
+            # (build_switch_nis) posted one after another for that node.
+            ids = []
+            for ni in job.get("instructions", [job]):
+                kwargs = dict(
+                    name=ni.get("name", ""),
+                    wait_for_network=ni.get("wait_for_network", False),
+                    reachability_ip=ni.get("reachability_ip"),
+                )
+                if ni.get("executor") == "file":
+                    resp = create_file_instruction(
+                        client, base_url, token, sim_id, job["node_name"],
+                        ni["files"], ni["post_commands"], **kwargs)
+                else:
+                    resp = create_node_instruction(
+                        client, base_url, token, sim_id,
+                        node_name=job["node_name"], commands=ni["commands"],
+                        **kwargs)
+                _check_instruction_node(resp, job["node_name"], node_id)
+                if str(resp["id"]) in ids:
+                    raise AirAPIError(f"Air returned instruction id {resp['id']} twice for "
+                                      f"{job['node_name']}; each instruction needs its own")
+                ids.append(str(resp["id"]))
+            return (job["node_name"], None, ids)
         except AirError as exc:
-            return (job["node_name"], exc)
+            return (job["node_name"], exc, [])
 
     ok = 0
+    failed: dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
-        for name, err in ex.map(_one, jobs):
+        for name, err, ids in ex.map(_one, jobs):
             if err is None:
                 ok += 1
-            elif not best_effort:
-                console.print(f"  [yellow]Warning:[/] {name}: {err}")
+                if acknowledged is not None:
+                    acknowledged[name] = ids
+            else:
+                failed[name] = str(err)
+    if failed and not best_effort:
+        raise NodeInstructionError("Node Instructions", failed, len(jobs))
     return ok
 
 
@@ -1847,16 +2088,18 @@ def _inject_switch_config_via_ni(
     inv_dir: Path,
     configs_dir: Path,
     topology_json: dict,
+    image_names: dict | None = None,
 ) -> int:
     """Inject the rendered NVUE config into every switch via Node Instructions.
 
-    Used when --no-ztp is set. Each switch receives a single Node Instruction
-    that:
-      1. Decodes the rendered <hostname>-config.sh from base64
-      2. Sources it (stages all `nv set` commands)
-      3. Stages the cumulus password change too
-      4. Runs `nv config apply -y && nv config save` (one apply pass)
-      5. Sets the Linux passwd for the cumulus user
+    Used when --no-ztp is set. Each switch receives the two Node
+    Instructions of build_switch_nis: a shell NI that makes /opt/era private,
+    then a file NI that lands the rendered <hostname>-config.sh, the apply
+    wrapper and its systemd units, and starts the unit. On first boot the
+    wrapper:
+      1. Sources the config (stages all `nv set` commands)
+      2. Runs `nv config apply -y && nv config save` (one apply pass)
+      3. Sets the Linux passwd for the cumulus user
 
     This skips the entire DHCP→ZTP→fetch→apply→reboot path. Switches come up
     with config already applied — typical Air boot+apply finishes in ~30s
@@ -1864,10 +2107,19 @@ def _inject_switch_config_via_ni(
 
     Reads inventory hosts file to enumerate switches (csl/gsl/oob/core/edge).
     air-oob-switch is configured separately by _inject_air_oob_instructions.
-    Returns the number of switches configured.
+    Returns the number of switches configured, which is every intended switch:
+    a missing config file or a failed upload raises NodeInstructionError naming
+    each affected switch, so the caller never boots a partly configured sim.
     """
+    # The switches the topology boots, taken from the topology itself so a
+    # missing or partial inventory cannot shrink the set (ERA-255).
+    topo = topology_json.get("content", {}).get("nodes", {})
+    expected = {n for n, node in topo.items()
+                if _is_cumulus_node(node, image_names)
+                and not NOZTP_SWITCH_EXCLUDE.fullmatch(n)}
+
     hosts_file = inv_dir / "hosts"
-    if not hosts_file.exists():
+    if not hosts_file.exists() and not expected:
         return 0
 
     # Parse the [switches:children] section to discover all switch hosts.
@@ -1878,7 +2130,8 @@ def _inject_switch_config_via_ni(
     # enough to parse with a quick line walker.
     switches: list[str] = []
     current_group: str = ""
-    for line in hosts_file.read_text().splitlines():
+    hosts_text = hosts_file.read_text() if hosts_file.exists() else ""
+    for line in hosts_text.splitlines():
         s = line.strip()
         if not s or s.startswith("#"):
             continue
@@ -1903,8 +2156,8 @@ def _inject_switch_config_via_ni(
             else:
                 switches.append(s)
 
-    topo_nodes = set(topology_json.get("content", {}).get("nodes", {}).keys())
-    switches = sorted(set(s for s in switches if s in topo_nodes))
+    inventory_switches = set(s for s in switches if s in topo)
+    switches = sorted(expected | inventory_switches)
     if not switches:
         return 0
 
@@ -1917,13 +2170,20 @@ def _inject_switch_config_via_ni(
     # create_node_instruction re-fetched every node, which dominated maxscale
     # air-deploy time.
     jobs = []
+    failed: dict[str, str] = {}
     for hostname in switches:
+        if hostname not in inventory_switches:
+            failed[hostname] = f"in the topology but not a switch in {hosts_file}"
+            continue
         config_file = configs_dir / f"{hostname}-config.sh"
         if not config_file.exists():
-            console.print(f"  [yellow]Warning:[/] {hostname}: config file not found at {config_file}")
+            failed[hostname] = f"config file not found at {config_file}"
             continue
 
         config_text = config_file.read_text()
+        if not config_text.strip():
+            failed[hostname] = f"config file is empty: {config_file}"
+            continue
 
         # Look up this switch's mgmt IP from host_vars.
         host_ip = None
@@ -1933,32 +2193,84 @@ def _inject_switch_config_via_ni(
                 hv = inventory_yaml.load(f) or {}
             host_ip = hv.get("ansible_host")
 
-        commands = build_switch_ni_commands(hostname, config_text, host_ip, switch_password)
         jobs.append({
             "node_name": hostname,
-            "commands": commands,
-            "name": f"{hostname}-no-ztp-config",
-            "wait_for_network": False,
+            "instructions": build_switch_nis(hostname, config_text, host_ip, switch_password),
         })
 
-    return _parallel_create_nis(client, base_url, token, sim_id, jobs)
+    ack_ids: dict[str, list[str]] = {}
+    try:
+        _parallel_create_nis(client, base_url, token, sim_id, jobs, acknowledged=ack_ids)
+    except NodeInstructionError as exc:
+        failed.update(exc.failed)
+    acknowledged = set(switches) - set(failed)
+    if acknowledged != set(switches):
+        raise NodeInstructionError("No-ZTP switch config", failed, len(switches))
+    for hostname in switches:
+        console.print(f"    {hostname}: acknowledged {', '.join(ack_ids.get(hostname, []))}")
+    n_instructions = sum(len(job["instructions"]) for job in jobs)
+    console.print(f"  {n_instructions} Node Instructions acknowledged for "
+                  f"{len(acknowledged)} switches")
+    return len(acknowledged)
 
 
-def build_switch_ni_commands(
-    hostname: str, config_text: str, host_ip: str | None, switch_password: str
-) -> list[str]:
-    """Build the No-ZTP deferred-apply Node Instruction command list for one switch.
+# ADR-0078 D7d: exit 0 only if the user's /etc/shadow entry verifies the
+# password read from stdin; 1 = it does not (also an unsupported hash format:
+# crypt() returns NULL or "*0"), 2 = shadow or libcrypt unreadable.
+# ztp.sh.j2's password_verifies embeds the same program (parity test).
+PASSWORD_VERIFY_PY = r"""import hmac, sys
+user, path = sys.argv[1], sys.argv[2]
+pw = sys.stdin.read()
+try:
+    with open(path) as f:
+        rows = [ln.rstrip("\n").split(":") for ln in f]
+    stored = next(r[1] for r in rows if r[0] == user and len(r) > 1)
+except (OSError, StopIteration):
+    sys.exit(2)
+if not stored.startswith("$"):
+    sys.exit(1)
+try:
+    import ctypes
+    lib = ctypes.CDLL("libcrypt.so.1")
+    lib.crypt.restype = ctypes.c_char_p
+    lib.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    raw = lib.crypt(pw.encode(), stored.encode())
+except OSError:
+    sys.exit(2)
+got = raw.decode() if raw else ""
+sys.exit(0 if hmac.compare_digest(got, stored) else 1)
+"""
 
-    Shared by air-deploy.py (runtime injection) and generate-node-instructions.py
-    (review-time .sh emission). The returned commands:
-      - drop the rendered NVUE config + an apply wrapper + a systemd oneshot
-        unit onto the switch
-      - enable + start the unit so it runs after multi-user.target on first
-        boot (avoiding the ifreload-nvue race we kept losing on synchronous
-        applies)
-      - cancel any in-progress ZTP so it doesn't fight our apply
-    """
-    config_b64 = base64.b64encode(config_text.encode()).decode()
+
+# ERA-219: with LDAP in the mgmt VRF only nslcd@mgmt may serve NSS. A default-VRF
+# nslcd.service takes the NSS socket and cannot reach LDAP. Idempotent.
+LDAP_MGMT_VRF_LINE = "nv set system aaa ldap vrf mgmt"
+NSLCD_MGMT_ONLY_SH = (
+    "nslcd_changed=0\n"
+    "if systemctl is-enabled --quiet nslcd.service 2>/dev/null"
+    " || systemctl is-active --quiet nslcd.service 2>/dev/null; then\n"
+    "  systemctl disable --now nslcd.service\n"
+    "  nslcd_changed=1\n"
+    "fi\n"
+    "if ! systemctl is-enabled --quiet nslcd@mgmt.service 2>/dev/null; then\n"
+    "  systemctl enable nslcd@mgmt.service\n"
+    "  nslcd_changed=1\n"
+    "fi\n"
+    "if [ \"$nslcd_changed\" = 1 ] || ! systemctl is-active --quiet nslcd@mgmt.service 2>/dev/null; then\n"
+    "  systemctl restart nslcd@mgmt.service\n"
+    "fi\n"
+)
+
+
+def _switch_ni_payloads(
+    hostname: str, host_ip: str | None, switch_password: str, ldap_mgmt_vrf: bool = False
+) -> tuple[str, str, str]:
+    """The No-ZTP apply wrapper, its systemd oneshot unit and its retry timer."""
+    # The password goes to python3 on stdin from the printf builtin (never argv).
+    verify = (
+        f"printf '%s' {shlex.quote(switch_password)} | python3 -c "
+        f"{shlex.quote(PASSWORD_VERIFY_PY)} cumulus /etc/shadow"
+    )
 
     # Static eth0 lines — only injected when we have a usable IP. Switch
     # eth0s sit on the air-mgmt bridge, so the prefix is that plane's
@@ -1993,6 +2305,8 @@ def build_switch_ni_commands(
         # NOTE: no top-level `set -e` — we manage failure via the retry loop so
         # a single transient nvued error doesn't strand the switch.
         "set -x\n"
+        # Whatever this writes (applied-config.txt) may hold the LDAP secret.
+        "umask 077\n"
         "# 1. Linux-level eth0 for debug access during apply.\n"
         + eth0_linux_lines
         + "# 2. Stage + apply NVUE config, RETRYING on transient nvued errors.\n"
@@ -2005,9 +2319,19 @@ def build_switch_ni_commands(
         "#    came up). Retry until nvued settles.\n"
         "ok=0\n"
         "for attempt in 1 2 3 4 5 6; do\n"
-        "  if (\n"
+        # A plain statement, not an `if` condition: errexit is ignored inside
+        # a condition, so a rejected mid-file line fell through to a
+        # "successful" apply (ADR-0138). The trap names the line, never the
+        # command, which may carry a secret.
+        "  (\n"
         "      set -e\n"
+        "      trap 'echo \"era-apply: ${BASH_SOURCE[0]:-apply.sh}: line $LINENO:"
+        " command exited $?\" >&2' ERR\n"
+        # The config carries the LDAP bind secret; xtrace would copy every
+        # line of it to the journal (ERA-213).
+        "      set +x\n"
         f"      . /opt/era/{hostname}-config.sh\n"
+        "      set -x\n"
         + static_eth0_lines
         + "      nv config apply --assume-yes\n"
         # `nv config apply` can print 'Error: The server encountered an
@@ -2032,8 +2356,10 @@ def build_switch_ni_commands(
         + "        exit 1\n"
         + "      }\n"
         + "      nv config save\n"
-        "  ); then ok=1; break; fi\n"
-        "  echo \"era-apply: attempt $attempt failed (nvued transient?); \"\\\n"
+        "  )\n"
+        "  attempt_rc=$?\n"
+        "  if [ \"$attempt_rc\" -eq 0 ]; then ok=1; break; fi\n"
+        "  echo \"era-apply: attempt $attempt failed (exit $attempt_rc: rejected line or nvued transient); \"\\\n"
         "       \"discarding pending + retrying in 20s\" >&2\n"
         "  nv config detach 2>/dev/null || true\n"
         "  sleep 20\n"
@@ -2042,22 +2368,56 @@ def build_switch_ni_commands(
         "  echo 'era-apply: all attempts failed — leaving unit enabled for retry' >&2\n"
         "  exit 1\n"
         "fi\n"
+        + (NSLCD_MGMT_ONLY_SH if ldap_mgmt_vrf else "")
         # chpasswd AFTER a successful nv config apply to avoid the PAM
         # reconcile_password_with_nvue.sh hook racing with nvued at boot.
         # The hook calls `nv config apply` internally; if nvued is still
         # initializing, the CLI hangs and blocks the entire apply.sh.
+        # With password hardening on (ADR-0078 D7) chpasswd can refuse the
+        # password; fail the unit (left enabled) instead of disabling it.
+        # ADR-0078 D7d: a password that already verifies is not set again
+        # (the history rule refuses the reuse), so a same-password rerun
+        # still disables the unit; the postcondition below is detection only.
+        + "pw_state=unverified\n"
         + "set +x\n"
-        + f"echo {shlex.quote('cumulus:' + switch_password)} | chpasswd\n"
+        + verify + " && pw_state=current\n"
         + "set -x\n"
+        + "pw_rc=0\n"
+        + "if [ \"$pw_state\" = current ]; then\n"
+        + "  echo 'era-apply: cumulus password already verifies — not set again' >&2\n"
+        + "else\n"
+        + "set +x\n"
+        + f"echo {shlex.quote('cumulus:' + switch_password)} | chpasswd || pw_rc=$?\n"
+        + "set -x\n"
+        + "fi\n"
+        + "if [ \"$pw_rc\" != 0 ]; then\n"
+        + "  echo 'era-apply: chpasswd refused the cumulus password"
+        + " (password hardening is on) — leaving unit enabled' >&2\n"
+        + "  exit 1\n"
+        + "fi\n"
+        + "verify_rc=0\n"
+        + "set +x\n"
+        + verify + " || verify_rc=$?\n"
+        + "set -x\n"
+        + "if [ \"$verify_rc\" != 0 ]; then\n"
+        + "  echo \"era-apply: the cumulus password does not verify after provisioning"
+        + " (check exit $verify_rc) — FAILED, leaving unit enabled. This check detects"
+        + " lost password access; it does not restore it.\" >&2\n"
+        + "  exit 1\n"
+        + "fi\n"
         "# First-boot only — only disable after a SUCCESSFUL apply, so a failed\n"
         "# run stays enabled and re-attempts on the next boot.\n"
         "systemctl disable era-apply.service\n"
         "# Stop the retry timer too — it exists only to cover a missed first\n"
         "# trigger, so once the apply has landed it has no further job.\n"
         "systemctl disable --now era-apply.timer 2>/dev/null || true\n"
+        # ERA-213: the config (LDAP bind secret), its read-back and this
+        # wrapper (switch password) are needed only until the apply lands.
+        # A failed run returns above and keeps them for the retry. The digest
+        # still identifies what was applied.
+        f"sha256sum /opt/era/{hostname}-config.sh > /opt/era/{hostname}-config.sha256\n"
+        f"rm -f /opt/era/{hostname}-config.sh /opt/era/applied-config.txt /opt/era/apply.sh\n"
     )
-    apply_b64 = base64.b64encode(apply_script.encode()).decode()
-
     unit_text = (
         "[Unit]\n"
         "Description=ERA first-boot NVUE config apply\n"
@@ -2081,8 +2441,6 @@ def build_switch_ni_commands(
         "[Install]\n"
         "WantedBy=multi-user.target\n"
     )
-    unit_b64 = base64.b64encode(unit_text.encode()).decode()
-
     # Retry timer — the apply MUST NOT depend on either trigger below firing.
     #
     # Both existing triggers can miss, and when they do the node is stranded
@@ -2116,8 +2474,100 @@ def build_switch_ni_commands(
         "[Install]\n"
         "WantedBy=timers.target\n"
     )
-    timer_b64 = base64.b64encode(timer_text.encode()).decode()
+    return apply_script, unit_text, timer_text
 
+
+# After the file NI lands the payloads: modes (the agent writes under its own
+# umask), then enable and kick the unit. Each command runs in its own shell.
+def _switch_ni_activation(hostname: str) -> list[str]:
+    return [
+        "chmod 700 /opt/era",
+        f"chmod 600 /opt/era/{hostname}-config.sh",
+        "chmod 700 /opt/era/apply.sh",
+        "chmod 644 /etc/systemd/system/era-apply.service /etc/systemd/system/era-apply.timer",
+        "systemctl daemon-reload || true",
+        "systemctl enable era-apply.service || true",
+        # Cancel any in-progress ZTP so it doesn't fight our apply.
+        "/usr/lib/cumulus/ztp -X 2>&1 || /usr/lib/cumulus/ztp -d 2>&1 || true",
+        # Kick the unit; if multi-user.target hasn't fired yet, WantedBy starts it later.
+        "systemctl start --no-block era-apply.service || true",
+        # Safety net: fires 30s after boot and every 30s while era-apply is
+        # inactive, so a missed trigger costs seconds instead of a reboot.
+        "systemctl enable --now era-apply.timer || true",
+    ]
+
+
+BFD_OFFLOAD_ENABLED = "nv set router bfd offload enabled"
+BFD_OFFLOAD_DISABLED = "nv set router bfd offload disabled"
+
+
+def air_vx_config(config_text: str) -> str:
+    """The config as delivered to a Cumulus VX switch in Air (ADR-0170).
+
+    VX has no sx_bfd, so it rejects `bfd offload enabled` and the whole apply
+    fails. Air gets an explicit `offload disabled` (software BFD; BFD state,
+    profiles and timers untouched) so a re-apply also corrects the setting.
+    """
+    return re.sub(rf"(?m)^{re.escape(BFD_OFFLOAD_ENABLED)}$", BFD_OFFLOAD_DISABLED, config_text)
+
+
+def build_switch_nis(
+    hostname: str, config_text: str, host_ip: str | None, switch_password: str
+) -> list[dict]:
+    """The No-ZTP deferred-apply Node Instructions for one switch, in post order.
+
+    The Air agent runs each shell line in its own shell and logs it verbatim
+    first (ADR-0166), so no shell line may carry the switch password or the
+    LDAP bind secret. A shell NI makes /opt/era private; a file NI then lands
+    the config (LDAP bind secret), apply.sh (switch password) and the units,
+    and its post_commands set modes, enable and start the unit. The unit runs
+    after multi-user.target on first boot, avoiding the ifreload-nvue race we
+    kept losing on synchronous applies.
+    """
+    apply_script, unit_text, timer_text = _switch_ni_payloads(
+        hostname, host_ip, switch_password,
+        LDAP_MGMT_VRF_LINE in config_text.splitlines())
+    return [
+        {
+            "executor": "shell",
+            "name": f"{hostname}-no-ztp-stage",
+            "commands": [
+                f"# No-ZTP deferred-apply NI for {hostname}: a private /opt/era for",
+                "# the file NI that follows.",
+                "mkdir -p /opt/era",
+                "chmod 700 /opt/era",
+            ],
+        },
+        {
+            "executor": "file",
+            "name": f"{hostname}-no-ztp-config",
+            "files": {
+                f"/opt/era/{hostname}-config.sh": air_vx_config(config_text),
+                "/opt/era/apply.sh": apply_script,
+                "/etc/systemd/system/era-apply.service": unit_text,
+                "/etc/systemd/system/era-apply.timer": timer_text,
+            },
+            "post_commands": _switch_ni_activation(hostname),
+        },
+    ]
+
+
+def build_switch_ni_commands(
+    hostname: str, config_text: str, host_ip: str | None, switch_password: str
+) -> list[str]:
+    """The same deferred-apply NI as one pasteable shell script.
+
+    For generate-node-instructions.py (review-time .sh emission). air-deploy
+    posts build_switch_nis instead: this form carries both secrets as base64
+    in shell lines, which the Air agent logs.
+    """
+    config_b64 = base64.b64encode(air_vx_config(config_text).encode()).decode()
+    apply_script, unit_text, timer_text = _switch_ni_payloads(
+        hostname, host_ip, switch_password,
+        LDAP_MGMT_VRF_LINE in config_text.splitlines())
+    apply_b64 = base64.b64encode(apply_script.encode()).decode()
+    unit_b64 = base64.b64encode(unit_text.encode()).decode()
+    timer_b64 = base64.b64encode(timer_text.encode()).decode()
     return [
         f"# No-ZTP deferred-apply NI for {hostname}.",
         "# Drops rendered NVUE config + apply wrapper + a systemd oneshot,",
@@ -2127,12 +2577,18 @@ def build_switch_ni_commands(
         "# our apply runs cleanly with no race.",
         "# A retry timer backs both triggers up; see the comment in",
         "# build_switch_ni_commands for why neither is sufficient alone.",
-        "set -x",
+        # No xtrace: the payloads below are base64 of the switch password and
+        # the LDAP bind secret (ERA-213). `set +x` also covers an executor
+        # that traces. The umask makes each file private from its creation.
+        "set +x",
+        "umask 077",
         "mkdir -p /opt/era",
+        "chmod 700 /opt/era",
         f"echo '{config_b64}' | base64 -d > /opt/era/{hostname}-config.sh",
-        f"chmod 755 /opt/era/{hostname}-config.sh",
+        f"chmod 600 /opt/era/{hostname}-config.sh",
         f"echo '{apply_b64}' | base64 -d > /opt/era/apply.sh",
-        "chmod 755 /opt/era/apply.sh",
+        "chmod 700 /opt/era/apply.sh",
+        "umask 022",
         f"echo '{unit_b64}' | base64 -d > /etc/systemd/system/era-apply.service",
         f"echo '{timer_b64}' | base64 -d > /etc/systemd/system/era-apply.timer",
         "systemctl daemon-reload || true",
@@ -2237,6 +2693,9 @@ def main() -> int:
                         help="Skip pre-deploy resource budget check")
     parser.add_argument("--server-config", action="store_true",
                         help="Inject full server config (hostname, netplan, lldp) via Node Instructions")
+    parser.add_argument("--no-server-config", action="store_true",
+                        help="Do not inject full server config, even with --no-ztp "
+                             "(switches only; make SERVER_CONFIG=0)")
     parser.add_argument("--no-ztp", action="store_true",
                         help="Skip ZTP path entirely — inject rendered NVUE configs into "
                              "every switch via Node Instructions (Air-only fast path). "
@@ -2254,7 +2713,9 @@ def main() -> int:
     # bonds/VLANs/netplan up via NI in NOZTP mode, and validate-* flows
     # depend on those interfaces existing. Honor an explicit --server-config
     # too; this only flips the default when the operator didn't pass it.
-    if args.no_ztp and not args.server_config:
+    if args.server_config and args.no_server_config:
+        parser.error("--server-config and --no-server-config contradict each other")
+    if args.no_ztp and not args.server_config and not args.no_server_config:
         args.server_config = True
         console.print(
             "[bold yellow]NOZTP:[/] enabling --server-config implicitly "
@@ -2369,6 +2830,9 @@ def main() -> int:
         console.print("Checking Air images...")
         try:
             images = check_topology_images(client, base_url, token, topology_json)
+            # Switches and servers are told apart by image name, and a node's
+            # `os` may be an image id.
+            image_names = list_image_names(client, base_url, token) if images else {}
         except AirError as exc:
             console.print(f"[red]Error:[/] {exc}")
             return exc.exit_code
@@ -2413,10 +2877,10 @@ def main() -> int:
                     # crash with a raw EOFError — cancel cleanly with guidance.
                     console.print("  No TTY to confirm and a same-named sim exists — cancelled. "
                                   "Destroy it first (make air-destroy) or deploy with a unique SITE.")
-                    return 0
+                    return EXIT_CANCELLED
                 if response != "y":
                     console.print("  Cancelled.")
-                    return 0
+                    return EXIT_CANCELLED
         except AirError as exc:
             console.print(f"[yellow]Warning:[/] Could not check existing simulations: {exc}")
 
@@ -2453,6 +2917,10 @@ def main() -> int:
             sim_id = sim["id"]
             sim_actual_title = sim.get("name") or sim.get("title") or sim_title
             console.print(f"  Created simulation: {sim_actual_title} ({sim_id})")
+            # Until this run writes the new endpoints, the jump hosts' host_vars
+            # point at the previous simulation: drop them (ERA-255).
+            for node_name in sorted(set(infra["ssh_service_nodes"]) | set(JUMP_HOST_CANDIDATES)):
+                clear_host_vars_endpoint(inv_dir, node_name)
 
             # Wait for simulation to reach INACTIVE (nodes become queryable)
             console.print("Waiting for simulation to be ready...")
@@ -2544,7 +3012,7 @@ def main() -> int:
                     client, base_url, token, sim_id, topology_json,
                 )
                 if n_ubuntu:
-                    console.print(f"  {n_ubuntu} nodes configured")
+                    console.print(f"  {n_ubuntu} nodes: instructions submitted (apply on first boot)")
             except AirError as exc:
                 console.print(f"  [yellow]Warning:[/] {exc}")
 
@@ -2556,12 +3024,14 @@ def main() -> int:
                 try:
                     n_sw = _inject_switch_config_via_ni(
                         client, base_url, token, sim_id, inv_dir, configs_dir, topology_json,
+                        image_names=image_names,
                     )
-                    console.print(f"  {n_sw} switches configured via Node Instructions (no DHCP/ZTP)")
+                    console.print(f"  Submitted: {n_sw} switch configs acknowledged by Air as Node "
+                                  "Instructions (no DHCP/ZTP); they apply on first boot")
                 except AirError as exc:
                     console.print(f"  [red]Error:[/] No-ZTP injection failed: {exc}")
                     console.print(f"  Simulation ID: {sim_id}")
-                    console.print(f"  Clean up with: make air-destroy ARCH={arch}")
+                    console.print(f"  Clean up with: make air-destroy ARCH={arch} SITE={site} SIM={sim_id}")
                     return 1
 
                 # In NOZTP mode we skip setup-ztp-server.yml, which is also what
@@ -2600,15 +3070,18 @@ def main() -> int:
                 try:
                     n_full = _inject_server_full_config(
                         client, base_url, token, sim_id, inv_dir, topology_json,
+                        image_names=image_names,
                     )
                     if n_full:
-                        console.print(f"  {n_full} servers configured via Node Instructions")
+                        console.print(f"  {n_full} servers: config instructions submitted (apply on first boot)")
                         console.print("  deploy-servers-via-jump is NOT needed for these nodes")
                     else:
                         console.print("  No servers to configure")
                 except AirError as exc:
-                    console.print(f"  [yellow]Warning:[/] Server config injection failed: {exc}")
-                    console.print("  Servers can still be configured with: make deploy-servers-via-jump")
+                    console.print(f"  [red]Error:[/] Server config injection failed: {exc}")
+                    console.print(f"  Simulation ID: {sim_id}")
+                    console.print(f"  Clean up with: make air-destroy ARCH={arch} SITE={site} SIM={sim_id}")
+                    return 1
             else:
                 # Without --server-config, just assign static eth0 IPs (original behavior)
                 console.print("Assigning server management IPs...")
@@ -2617,7 +3090,7 @@ def main() -> int:
                         client, base_url, token, sim_id, inv_dir, topology_json,
                     )
                     if n_servers:
-                        console.print(f"  {n_servers} servers configured with static eth0 IPs")
+                        console.print(f"  {n_servers} servers: static eth0 instructions submitted (apply on first boot)")
                     else:
                         console.print("  No server IPs to assign")
                 except AirError as exc:
@@ -2709,8 +3182,11 @@ def main() -> int:
         # Create SSH services on jump hosts (mode-aware).
         console.print("Creating SSH services on jump hosts...")
         ssh_services = {}
+        ssh_failed: dict[str, str] = {}
         for node_name in infra["ssh_service_nodes"]:
             if node_name not in topology_json.get("content", {}).get("nodes", {}):
+                if node_name == infra.get("jump_host"):
+                    ssh_failed[node_name] = "not in the topology (the jump host of this OOB mode)"
                 continue
             try:
                 service = create_ssh_service_for_node(
@@ -2718,8 +3194,20 @@ def main() -> int:
                 )
                 ssh_services[node_name] = service
                 console.print(f"  {node_name}: {service.host}:{service.src_port}")
+                if not service.is_ready:
+                    ssh_failed[node_name] = "SSH service not ready"
             except AirError as exc:
-                console.print(f"  [yellow]Warning:[/] Failed for {node_name}: {exc}")
+                ssh_failed[node_name] = str(exc)
+        if ssh_failed:
+            # Follow-on steps reach the sim only through these endpoints; without
+            # them a run must not report success (ERA-255).
+            console.print("[red]Error:[/] No SSH endpoint for the jump host(s) of this simulation:")
+            for node_name, reason in sorted(ssh_failed.items()):
+                console.print(f"  {node_name}: {reason}")
+            console.print(f"  Simulation ID: {sim_id}")
+            console.print(f"  Retry the endpoints: make air-connect ARCH={arch} SITE={site}")
+            console.print(f"  Clean up with:      make air-destroy ARCH={arch} SITE={site} SIM={sim_id}")
+            return 1
 
         # Wait for SSH services TCP port to open (Air proxy ready) — skip slow cloud-init wait
         if ssh_services:
@@ -2762,14 +3250,8 @@ def main() -> int:
 
         # Save HTTP service URL to inventory if created
         if http_service and http_service.is_ready:
-            status_page_url = f"http://{http_service.host}:{http_service.src_port}"
-            main_yml_path = inv_dir / "group_vars" / "all" / "main.yml"
-            if main_yml_path.exists():
-                with open(main_yml_path) as f:
-                    inv_data = inventory_yaml.load(f) or {}
-                inv_data["status_page_url"] = status_page_url
-                with open(main_yml_path, "w") as f:
-                    inventory_yaml.dump(inv_data, f, default_flow_style=False, sort_keys=False)
+            status_page_url = save_status_page_url(inv_dir, http_service.host, http_service.src_port)
+            if status_page_url:
                 console.print(f"  Saved status page URL to inventory: {status_page_url}")
 
         # Update host_vars with SSH service details
@@ -2782,7 +3264,16 @@ def main() -> int:
 
         # Summary
         console.print()
-        console.print("[bold]Deployment complete.[/]")
+        if args.no_ztp:
+            # Submitted (acknowledged above) and booted are checked here; applied is not.
+            console.print("[bold]Simulation booted; switch configs submitted.[/]")
+            console.print("  Submitted: every switch's Node Instructions were acknowledged by Air.")
+            console.print("  Booted:    the simulation is loaded and its SSH endpoints were created.")
+            console.print("  Applied:   not verified yet. The configs apply on first boot; run "
+                          f"make validate-config ARCH={arch} SITE={site} (or make validate-all "
+                          f"ARCH={arch} SITE={site}).")
+        else:
+            console.print("[bold]Deployment complete.[/]")
         console.print()
         console.print(f"  Simulation: {sim_actual_title}")
         console.print(f"  ID:         {sim_id}")
@@ -2800,9 +3291,10 @@ def main() -> int:
 
         console.print()
         console.print("[bold]Next steps:[/]")
-        console.print(f"  1. Deploy ZTP configs:  make switch-ztp-deploy ARCH={arch}")
-        console.print(f"  2. Deploy servers:      make deploy-servers-via-jump ARCH={arch}")
-        console.print(f"  3. Validate:            make validate-ztp ARCH={arch}")
+        mode = " NOZTP=1" if args.no_ztp else ""
+        console.print(f"  1. Deploy ZTP configs:  make switch-ztp-deploy ARCH={arch} SITE={site}{mode}")
+        console.print(f"  2. Deploy servers:      make deploy-servers-via-jump ARCH={arch} SITE={site}")
+        console.print(f"  3. Validate:            make validate-all ARCH={arch} SITE={site}")
         console.print()
 
     return 0

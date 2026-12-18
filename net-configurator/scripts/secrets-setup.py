@@ -28,7 +28,7 @@ Password values are never printed; existing values are shown as set/unset.
 Usage:
     python3 scripts/secrets-setup.py                         # shared template
     python3 scripts/secrets-setup.py --arch 2-8-5-200 [--site default]
-    python3 scripts/secrets-setup.py ... --policy placeholder
+    python3 scripts/secrets-setup.py ... --policy placeholder   # relaxes LDAP user only (ADR-0078 D7c)
 """
 
 import argparse
@@ -412,6 +412,12 @@ def load_mapping(text):
 
 # ---------- prompting ----------
 
+def _gate_problems(key, value, username, policy):
+    """Switch keys get the gate's rules (placeholder cannot relax them, ADR-0078 D7c)."""
+    check = cs.switch_password_problems if key in cs.SWITCH_PASSWORD_KEYS else cs.password_problems
+    return check(value, username=username, policy=policy)
+
+
 def prompt_field(key, label, current, gate, policy, username, hidden,
                  ask=input, ask_secret=getpass.getpass):
     """Prompt until an acceptable value is entered. Returns the value to store.
@@ -428,7 +434,7 @@ def prompt_field(key, label, current, gate, policy, username, hidden,
     unverifiable = isinstance(current, cs.VaultedValue) or (
         isinstance(current, str) and cs._TEMPLATE_RE.search(current))
     if keepable and gate and not unverifiable:
-        keepable = not cs.password_problems(current, username=username, policy=policy)
+        keepable = not _gate_problems(key, current, username, policy)
     print(f"  {key} — {label}")
     print(f"    current: {describe(current, key=key)}"
           + ("" if keepable or current is None else "  ← fails the ERA policy, must change"))
@@ -451,7 +457,7 @@ def prompt_field(key, label, current, gate, policy, username, hidden,
                 warn("Values do not match, try again.")
                 continue
         if gate:
-            problems = cs.password_problems(raw, username=username, policy=policy)
+            problems = _gate_problems(key, raw, username, policy)
             if problems:
                 warn(f"{key} {'; '.join(problems)} — rejected (ERA switch-password policy, "
                      f"{policy}); try again.")

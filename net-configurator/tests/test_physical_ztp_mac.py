@@ -12,7 +12,6 @@ MAC at all for a switch whose row leaves it blank.
 Runs the parser against a throwaway copy of the tool tree, like
 test_deploy_in_air_local_push.py.
 """
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -22,14 +21,11 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
+import isolated_tree  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent
 ARCH = "2-4-3-200"
 WORKBOOK_MAC = "48:B0:2D:AA:01:02"
-_COPY_IGNORE = shutil.ignore_patterns(
-    "output", "archive", ".git", ".venv*", "__pycache__", "*.pyc",
-    ".pytest_cache", ".era-secrets", "legacy",
-)
 
 
 def _set_ztp_mac(wb, name, mac):
@@ -42,8 +38,8 @@ def _set_ztp_mac(wb, name, mac):
 
 
 def _generate(tmp_path, deploy_in_air):
-    dst = tmp_path / "nc"
-    shutil.copytree(NC, dst, ignore=_COPY_IGNORE)
+    dst = isolated_tree.context_tree(tmp_path)
+    isolated_tree.seed_site(dst, ARCH)
     xlsx = dst / "input" / ARCH / "default" / f"{ARCH}.xlsx"
     wb = openpyxl.load_workbook(xlsx)
     switches = [str(r["name"]) for r in workbook_access.node_rows(wb)

@@ -232,8 +232,14 @@ def test_run_via_jump_uses_child_env(monkeypatch, tmp_path):
                         lambda: {"ANSIBLE_VAULT_PASSWORD_FILE": "/vp"})
     rc, out = fix._run_via_jump(tmp_path / "hosts", "pw", "172.20.0.79", "true")
     assert rc == 0 and "FIX|" in out
-    assert seen["cmd"][0] == "ansible"
-    assert seen["env"] == {"ANSIBLE_VAULT_PASSWORD_FILE": "/vp"}
+    assert seen["cmd"][0] == "ansible-playbook"
+    # The vault source comes from ansible_child_env; the node password rides
+    # in the same child env, never argv (ADR-0145).
+    assert seen["env"] == {"ANSIBLE_VAULT_PASSWORD_FILE": "/vp",
+                           "ERA_EXT_STORAGE_NODE_PW": "pw",
+                           "ANSIBLE_STDOUT_CALLBACK": "default",
+                           "ANSIBLE_CALLBACK_RESULT_FORMAT": "json"}
+    assert not [a for a in seen["cmd"] if "pw'" in a]
 
 
 def test_validate_excel_rejects_air_mgmt_too_small_for_ext_storage(tmp_path):

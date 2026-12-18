@@ -25,16 +25,13 @@ import sys
 from pathlib import Path
 
 import pytest
+import isolated_tree  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent  # net-configurator/
 ARCHS = ["2-4-3-200", "2-4-5-800", "2-8-9-800"]  # core, csl, dual-plane csl
 # Seed group_vars the migration must eliminate. NOT all/secrets.yml (kept).
 SEED_POLICY_FILES = ["all.yml", "core.yml", "csl.yml", "cl.yml", "oob.yml",
                      "servers.yml", "switches.yml"]
-_COPY_IGNORE = shutil.ignore_patterns(
-    "output", "archive", ".git", ".venv*", "__pycache__", "*.pyc",
-    ".pytest_cache", ".era-secrets", "topology", "legacy",
-)
 
 
 def _strip_ts(p: Path) -> str:
@@ -42,8 +39,8 @@ def _strip_ts(p: Path) -> str:
 
 
 def _seedless_tree(tmp: Path, arch: str) -> Path:
-    dst = tmp / "nc"
-    shutil.copytree(NC, dst, ignore=_COPY_IGNORE)
+    dst = isolated_tree.context_tree(tmp, ignore=("topology",))
+    isolated_tree.seed_site(dst, arch)
     gv = dst / "inventories" / arch / "group_vars"
     for f in SEED_POLICY_FILES:
         (gv / f).unlink(missing_ok=True)

@@ -190,7 +190,7 @@ You can test credentials immediately — even before importing an Excel file:
 make air-auth-test ARCH=2-8-5-200
 ```
 
-This tests API connectivity, authentication, and budget, and prints the fingerprint of your local SSH key so you can confirm it matches the key registered in Air (Settings → SSH Keys). Note it does *not* verify registration for you — that check is manual. The `ARCH` parameter is used to load the Air URL from the per-deployment inventory; credentials themselves come from the shared vault, so this works even before any inventory exists.
+This tests API connectivity, authentication, and budget, and prints the fingerprint of your local SSH key so you can confirm it matches the key registered in Air (Settings → SSH Keys). Note it does *not* verify registration for you — that check is manual. The target requires `ARCH`, but does not use it to load the Air URL or credentials: those come from your environment (`AIR_BASE_URL`, `AIR_API_KEY`, ...) or the shared vault, so this works even before any inventory exists.
 
 ### Step 8: Import Your Excel File
 
@@ -220,8 +220,8 @@ Before step 1 it validates the workbook and the switch passwords in
 
 - **`switch_password` / `switch_ansible_password` fail the ERA switch-password
   policy** (e.g. still `CHANGE_ME`): `generate` and every `air-deploy*`
-  target stop — a hardened switch would refuse the password during ZTP and
-  keep the factory one. Edit the generated `secrets.yml` (see
+  target stop — on a hardened switch that password would not take and the
+  switch would keep the one it had. Edit the generated `secrets.yml` (see
   [SECRETS_AND_VAULT.md](SECRETS_AND_VAULT.md)). Server-side defaults are fine.
 - **An SU whose GPU/CPU links are all `Display in Air = No`**: a warning per
   SU, and in a terminal a prompt to set those rows to `Yes` (the workbook is
@@ -360,8 +360,10 @@ in the repo. Use whichever matches your target:
 | Ready-to-use sample (largescale) | `input/largescale-{ARCH}.xlsx` |
 
 Replace `{ARCH}` with one of: `2-4-3-200`, `2-4-5-400`, `2-8-5-200`,
-`2-8-5-400`, `2-8-9-400`, `2-4-5-800`, `2-8-9-800`, `2-8-9-400-SP`.
-All eight passed the October 7–9, 2026 Air campaign at default and largescale
+`2-8-5-400`, `2-8-9-400`, `2-4-5-800`, `2-8-9-800`, `2-8-9-400-SP`,
+`2-2-1-NA`, `2-4-1-NA`, `2-8-1-NA`, `2-2-3-400`. `2-2-3-400` (ERA-212) default (SU 5,
+NOZTP) has run in Air, at `cf37f328`; its largescale has not. The three `NA` (inference-only, ADR-0150)
+archs: only `2-4-1-NA` default (SU 5, NOZTP) has run in Air, at `9b34a76a`; `2-2-1-NA`, `2-8-1-NA` and the NA largescale sites have not. The other eight passed the October 7–9, 2026 Air campaign at default and largescale
 on Cumulus Linux 5.18.3; see [ARCH_SUPPORT_MATRIX](ARCH_SUPPORT_MATRIX.md)
 for modes and limits. For `2-8-5-400`, these are SU 3 and SU 8; the
 intermediate SU 4 GSL stage was not a campaign cell.
@@ -512,6 +514,13 @@ pool follows the same rule: each `ztp_interfaces` entry carries
 the longest free run of hosts inside the subnet), and switch `eth0` boot
 commands use the `air_mgmt_subnet` prefix length rather than a fixed `/24`.
 
+Air creates management links only for Wiremap rows marked `Display in Air = Yes`.
+The server's management address is already in Host Data. Physical-only
+interfaces consume no additional leases in Air. Air L2 keeps a single
+OOB DHCP range and checks it against reserved addresses. Air L3 uses
+the separate Air management network for switch ZTP. Validate again with
+`deploy_in_air = No` to check physical lease capacity before a hardware rollout.
+
 ### 4.3 Verify Secrets
 
 Check `output/<arch>/<site>/inventory/group_vars/all/secrets.yml`:
@@ -527,8 +536,9 @@ Update any passwords that differ from your environment. `switch_ansible_password
 and `switch_password` must pass the ERA switch-password policy (Cumulus
 password-security rules: ≥ 8 chars, lower/upper/digit/special, not `cumulus`)
 — `make generate` and the deploy targets check this and stop otherwise;
-`python3 scripts/check_secrets.py --arch <arch>` checks by hand and
-`SECRETS_PASSWORD_POLICY=placeholder` relaxes it for unhardened switches (see
+`python3 scripts/check_secrets.py --arch <arch>` checks by hand. Every
+generated config enables password hardening, so
+`SECRETS_PASSWORD_POLICY=placeholder` cannot relax it (see
 [SECRETS_AND_VAULT.md](SECRETS_AND_VAULT.md)).
 
 ---
@@ -544,11 +554,14 @@ make switch-ztp-deploy LDAP=1
 ```
 
 This runs in sequence:
-1. Configures `oob-server-01` as the gateway/router for OOB networks
-2. *(optional)* Sets up LDAP server
-3. Parses Excel → generates Ansible inventory under `output/<arch>/<site>/inventory/`
-4. Generates NVUE CLI switch config scripts + Air topology
-5. Configures `dhcp-oob` with dnsmasq (DHCP) + nginx (serves config files)
+1. Parses Excel → generates Ansible inventory under `output/<arch>/<site>/inventory/`
+2. Generates NVUE CLI switch config scripts + Air topology
+3. Configures `oob-server-01` as the gateway/router for OOB networks
+4. *(optional)* Sets up LDAP server
+5. Configures `dhcp-oob` with dnsmasq (DHCP) + nginx (serves config files); skipped with `NOZTP=1`
+6. Installs the operator status page
+
+A failed step stops the run before the next one starts.
 
 ### Option B: Step by Step
 
@@ -679,12 +692,22 @@ This produces:
 
 ### Step 2: Add Node Instructions
 
+> **Prefer the tooling.** For switches only, `make deploy-switches-only` (see
+> [Switches-only / no-ZTP deployments](#switches-only--no-ztp-deployments))
+> delivers each switch an Air-ready copy of its config; for a full no-ZTP
+> deployment use `make deploy ... NOZTP=1`. The generated files are
+> written for physical switches, so a pasted copy needs the one change in step 4.
+
 **Before starting the simulation**, add a Node Instruction for each switch:
 
 1. Click on a switch node (e.g., `core-01`)
 2. Go to **Node Instructions** → **Add Instruction**
 3. Open the matching config file from `output/<arch>/<site>/configs/` (e.g., `core-01-config.sh`)
-4. Paste the full contents, then **append these two lines at the end**:
+4. Paste the full contents. **In the pasted copy, change
+   `nv set router bfd offload enabled` to `nv set router bfd offload disabled`**:
+   The Cumulus VX 5.19.0 image used in Air has no BFD offload and rejects the whole apply otherwise. Leave the
+   generated file as it is; physical switches keep `enabled`. Then **append these
+   two lines at the end**:
 
 ```bash
 nv config apply -y
@@ -766,6 +789,11 @@ bridge that:
 - Connects all switch **eth0** management ports on an untagged air-mgmt network
 - Provides per-`mgmt_subnet` VLANs for OOB switch uplinks
 - Connects `oob-server-01` and `dhcp-oob` to each management subnet
+
+The first bridge apply can collide with boot networking and be rolled back, so the
+instruction retries the whole NVUE bridge transaction up to 6 times, 20 s apart. It
+succeeds (`air-oob-bridge: OK`) only when every intended port is a member of
+`br_default` with its intended PVID; otherwise it names the wrong ports and exits 1.
 
 This mirrors what a customer's existing OOB infrastructure would provide in a physical
 deployment — L2 reachability between management ports, DHCP servers, and gateways.
@@ -933,8 +961,8 @@ error and exits 3.
 # Test SSH directly
 ssh -p <port> ubuntu@<air-host>
 
-# Test Ansible ping
-ansible oob-server -i output/<arch>/<site>/inventory/hosts -m ping -vvv
+# Test Ansible ping (no -v flags: verbose output can print credentials, see SECURITY.md)
+ansible oob-server -i output/<arch>/<site>/inventory/hosts -m ping
 ```
 
 **Common fixes**:

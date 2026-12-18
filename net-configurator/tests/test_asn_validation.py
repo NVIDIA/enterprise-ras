@@ -110,6 +110,30 @@ def test_spined_plane_leaf_collides_with_another_leaf():
 
 # ── header recognition + parser read ───────────────────────────────────────
 
+def _fnodes(**roles):
+    return [{"name": n, "function": f} for n, f in roles.items()]
+
+
+def test_renamed_core_pair_sharing_asn_is_valid_by_function():
+    # issue #112: dc1-core-a/b carry Function=core, so they are ONE iBGP
+    # group and must share the ASN -- not two eBGP groups colliding.
+    ws = _loopback_ws([("dc1-core-a", 65001), ("dc1-core-b", 65001)])
+    res = _run(ws, _fnodes(**{"dc1-core-a": "core", "dc1-core-b": "core"}))
+    assert not res.errors, res.errors
+
+
+def test_renamed_core_pair_split_is_error_by_function():
+    ws = _loopback_ws([("dc1-core-a", 65001), ("dc1-core-b", 65002)])
+    res = _run(ws, _fnodes(**{"dc1-core-a": "core", "dc1-core-b": "core"}))
+    assert any("must share ONE BGP ASN" in e for e in res.errors), res.errors
+
+
+def test_renamed_gs_spine_pair_sharing_asn_is_valid_by_function():
+    ws = _loopback_ws([("sp1a", 65100), ("sp1b", 65100)])
+    res = _run(ws, _fnodes(sp1a="gs-plane1", sp1b="gs-plane1"))
+    assert not res.errors, res.errors
+
+
 def test_bgp_asn_header_alias_recognized():
     ws = _loopback_ws([("oob-switch-01", 23456)], header=("Switch", "BGP ASN"))
     res = _run(ws, _nodes("oob-switch-01"))

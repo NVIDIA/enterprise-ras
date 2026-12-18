@@ -19,6 +19,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import isolated_tree  # noqa: E402
 
 INPUT_DIR = Path(__file__).parent.parent / "input"
 
@@ -34,7 +35,7 @@ def discover_workbooks(root):
     return sorted(p for p in root.rglob("*.xlsx") if not p.name.startswith("~$"))
 
 
-WORKBOOKS = discover_workbooks(INPUT_DIR)
+WORKBOOKS = isolated_tree.published_workbooks(flat=True)
 
 
 def test_excel_lock_files_are_not_mistaken_for_workbooks(tmp_path):

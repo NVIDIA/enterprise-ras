@@ -20,13 +20,10 @@ from pathlib import Path
 
 import openpyxl
 import pytest
+import isolated_tree  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent
 ARCH = "2-4-3-200"
-_COPY_IGNORE = shutil.ignore_patterns(
-    "output", "archive", ".git", ".venv*", "__pycache__", "*.pyc",
-    ".pytest_cache", ".era-secrets", "legacy",
-)
 needs_ansible = pytest.mark.skipif(not shutil.which("ansible-playbook"),
                                    reason="ansible-playbook required")
 
@@ -36,8 +33,8 @@ def _payload(marker):
 
 
 def _tree(tmp_path):
-    dst = tmp_path / "nc"
-    shutil.copytree(NC, dst, ignore=_COPY_IGNORE)
+    dst = isolated_tree.context_tree(tmp_path)
+    isolated_tree.seed_site(dst, ARCH)
     return dst, dst / "input" / ARCH / "default" / f"{ARCH}.xlsx"
 
 

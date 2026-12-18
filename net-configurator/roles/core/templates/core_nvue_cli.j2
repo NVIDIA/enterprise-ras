@@ -3,7 +3,8 @@
 {#
   Macro: expand_subports
   Expands an interface definition (with ports, breakout, port_overrides) into a
-  comma-separated list of swpNsM sub-interface names.
+  comma-separated list of interface names: swpNsM sub-interfaces, or swpN for a
+  whole (breakout 1) port, which has no sub-interfaces (ERA-197).
   Usage: {% set result = expand_subports(gpu_interfaces) | trim %}
          Then result is "swp1s0,swp1s1,swp2s0,swp2s1" etc.
 #}
@@ -14,7 +15,7 @@
 {% set port_breakout = port_overrides.get(port, {}).get('breakout', iface_def.breakout) -%}
 {% set port_subports = port_overrides.get(port, {}).get('subports', range(port_breakout)) -%}
 {% for sub in port_subports -%}
-{% set _ = result.append('swp' ~ port ~ 's' ~ sub) -%}
+{% set _ = result.append(('swp' ~ port) if port_breakout == 1 else ('swp' ~ port ~ 's' ~ sub)) -%}
 {% endfor -%}
 {% endfor -%}
 {{ result | join(',') }}
@@ -232,6 +233,30 @@ nv set interface {{ ports_list | join(',') }} link breakout disabled
 {% if network_roles is defined %}
 {% for role_name, role in network_roles.items() %}
 {% if role_name != 'isl' %}
+{% if role_name == 'storage' and not (role.multihoming | default(true)) %}
+{# ADR-0125, storage_multihoming_enabled: No. Each storage leg authored in the
+   Wiremap is a plain bridge port: no bond, no ESI. The storage host bonds
+   active-backup, which needs no LAG on the switch. role.ports is per switch
+   (build_single_homed_storage_roles), so an unauthored leg renders nothing. #}
+{% set storage_ifs = expand_subports(role) | trim %}
+{% if storage_ifs %}
+# STORAGE role - {{ storage_ifs.split(',') | length }} single-homed ports (storage multihoming off)
+{% for iface in storage_ifs.split(',') %}
+{% set peer_bond = iface | replace('swp', 'bond') %}
+{% if bond_descriptions is defined and bond_descriptions[peer_bond] is defined %}
+nv set interface {{ iface }} description {{ bond_descriptions[peer_bond] }}
+{% endif %}
+{% endfor %}
+{% if role.vlan is defined and role.vlan is not none and role.vlan_untagged is defined %}
+nv set interface {{ storage_ifs }} bridge domain br_default vlan {{ role.vlan }}
+{% elif role.vlan is defined and role.vlan is not none %}
+nv set interface {{ storage_ifs }} bridge domain br_default access {{ role.vlan }}
+{% endif %}
+{% if role.vlan_untagged is defined and role.vlan_untagged is not none %}
+nv set interface {{ storage_ifs }} bridge domain br_default untagged {{ role.vlan_untagged }}
+{% endif %}
+{% endif %}
+{% else %}
 {# Generate individual bonds for this role #}
 {% for port in role.ports %}
 {% set port_overrides = role.port_overrides | default({}) %}
@@ -245,7 +270,7 @@ nv set interface {{ ports_list | join(',') }} link breakout disabled
 {# Use actual subport number so ESI = port*10 + subport (per architecture spec) #}
 {% set default_segment = port_segment_base + sub %}
 {% set segment_id = bond_overrides.get(bond_name, {}).get('segment_id', default_segment) %}
-nv set interface {{ bond_name }} bond member swp{{ port }}s{{ sub }}
+nv set interface {{ bond_name }} bond member swp{{ port }}{{ ('s' ~ sub) if port_breakout != 1 else '' }}
 nv set interface {{ bond_name }} evpn multihoming segment local-id {{ segment_id }}
 {# Per-bond description naming the connected host. Parser builds the
    bond_descriptions dict from Wire Map B-side names so e.g. bond1s0 →
@@ -304,6 +329,7 @@ nv set interface {{ role_bonds | join(',') }} bridge domain br_default stp bpdu-
 {% endif %}
 {% endif %}
 
+{% endif %}{# end storage multihoming off / bonds #}
 {% endif %}{# end if role_name != 'isl' #}
 {% endfor %}
 {% endif %}
@@ -472,7 +498,8 @@ nv set interface {{ interfaces_down }} link state down
    `nv set interface ,swpNsM ...`. Mirrors roles/gl/templates/gl_nvue_cli.j2. #}
 {%- set _swp_typed_parts = [] %}
 {%- if _existing_parents %}{%- set _ = _swp_typed_parts.append(_existing_parents | join(',')) %}{%- endif %}
-{%- if all_sub_interfaces | length > 0 %}{%- set _ = _swp_typed_parts.append(all_sub_interfaces | join(',')) %}{%- endif %}
+{%- set _typed_subs = all_sub_interfaces | reject('in', _existing_parents) | list %}
+{%- if _typed_subs | length > 0 %}{%- set _ = _swp_typed_parts.append(_typed_subs | join(',')) %}{%- endif %}
 nv set interface {{ _swp_typed_parts | join(',') }} type swp
 
 {# Telemetry histograms for all sub-interfaces #}
@@ -686,6 +713,9 @@ nv set vrf {{ vrf.id }} router bgp address-family ipv4-unicast redistribute conn
 {% endif %}
 {% if af.route_export_to_evpn is defined and af.route_export_to_evpn %}
 nv set vrf {{ vrf.id }} router bgp address-family ipv4-unicast route-export to-evpn state enabled
+{% if af.route_import_from_vrf is defined and af.route_import_from_vrf.enable and cumulus_target_version is defined and cumulus_target_version is version('5.19', '>=') %}
+nv set vrf {{ vrf.id }} router bgp address-family ipv4-unicast route-export to-evpn skip-evpn-imported enabled
+{% endif %}
 {% endif %}
 {% if af.route_import_from_vrf is defined %}
 nv set vrf {{ vrf.id }} router bgp address-family ipv4-unicast route-import from-vrf state {{ 'enabled' if af.route_import_from_vrf.enable else 'disabled' }}
@@ -863,7 +893,7 @@ nv set vrf default router bgp state enabled
 {% set port_breakout = port_overrides.get(port, {}).get('breakout', isl_interfaces.breakout) %}
 {% set port_subports = port_overrides.get(port, {}).get('subports', range(port_breakout)) %}
 {% for sub in port_subports %}
-{% set _ = neighbor_ifs.append('swp' ~ port ~ 's' ~ sub) %}
+{% set _ = neighbor_ifs.append(('swp' ~ port) if port_breakout == 1 else ('swp' ~ port ~ 's' ~ sub)) %}
 {% endfor %}
 {% endfor %}
 {% elif neighbor.interfaces == 'oob_uplink' %}
@@ -874,7 +904,7 @@ nv set vrf default router bgp state enabled
 {% set port_breakout = port_overrides.get(port, {}).get('breakout', oob_uplink_interfaces.breakout) %}
 {% set port_subports = port_overrides.get(port, {}).get('subports', range(port_breakout)) %}
 {% for sub in port_subports %}
-{% set _ = neighbor_ifs.append('swp' ~ port ~ 's' ~ sub) %}
+{% set _ = neighbor_ifs.append(('swp' ~ port) if port_breakout == 1 else ('swp' ~ port ~ 's' ~ sub)) %}
 {% endfor %}
 {% endfor %}
 {% else %}
@@ -1039,9 +1069,14 @@ nv set system aaa ldap vrf mgmt
    on ANY falsy value (None, empty string, 0) - not just undefined keys -
    because scripts/excel_parser.py writes empty strings for blank Excel
    cells rather than omitting keys, which would slip past a one-arg default. #}
+{# ERA-219 (ADR-0168): switches bind anonymously, for directory lookup only;
+   no bind-dn or secret is stored on a switch, and the LDAP RootDN is never used
+   by a switch. User passwords are still checked by an LDAP bind as the user. #}
+{# Every delivery path stages on top of the existing config: clear a bind-dn and
+   secret left by a deployment from the pre-ADR-0168 templates. #}
+nv unset system aaa ldap bind-dn
+nv unset system aaa ldap secret
 nv set system aaa ldap base-dn {{ ldap.base_dn | default('MISSING_ldap_base_dn_SET_IN_EXCEL', true) | quote }}
-nv set system aaa ldap bind-dn {{ ldap.root_dn | default('MISSING_ldap_root_dn_SET_IN_EXCEL', true) | quote }}
-nv set system aaa ldap secret {{ ldap.admin_password | default('MISSING_ldap_admin_password_SET_IN_VAULT', true) | quote }}
 {% if ldap.servers is defined %}
 {% for server in ldap.servers %}
 nv set system aaa ldap server {{ server.ip | quote }}{% if server.priority is defined and server.priority != 1 %} priority {{ server.priority }}{% endif %}
@@ -1098,6 +1133,9 @@ nv set system message pre-login '{{ common.get('pre_login_message') | replace('{
 {% if common is defined and common.get('post_login_message') %}
 nv set system message post-login '{{ common.get('post_login_message') | replace('{hostname}', hostname) | replace('{site}', common.get('site', 'default')) | replace('{arch}', common.get('arch', '')) | replace("'", "'\\''") }}'
 {% endif %}
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
 nv set system ssh-server state enabled
 {% if telemetry is defined and telemetry.enabled | default(false) %}
 nv set system telemetry state enabled

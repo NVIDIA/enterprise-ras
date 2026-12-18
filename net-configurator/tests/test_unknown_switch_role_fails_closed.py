@@ -19,10 +19,7 @@ Function to `cor`; either change alone is rescued by the hostname fallback.
 Pre-fix (recorded against the pre-change checkout): the validator emitted no
 role error and the generator built the topology with the switch as a host.
 """
-import os
-import shutil
 import sys
-import uuid
 from pathlib import Path
 
 import openpyxl
@@ -33,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import workbook_access  # noqa: E402
 from topology_generator import TopologyGenerator, UnclassifiedPeerRoleError  # noqa: E402
 from validate_excel import validate_excel  # noqa: E402
+import isolated_tree  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 ARCH = "2-8-5-200"
@@ -57,44 +55,26 @@ def _misspell_one_switch(wb, new_role=BOGUS_ROLE, new_name=OEM_NAME):
     return old
 
 
-def _make_site(prefix, mutate):
-    """Scratch site under the repo (the generator writes output/<arch>/<site>).
-
-    The site name is unique per process and per call so xdist workers never
-    share a workbook or an output dir; both are pre-cleaned and removed after.
-    """
-    name = f"{prefix}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-    in_dir = REPO / "input" / ARCH / name
-    out_dir = REPO / "output" / ARCH / name
-    shutil.rmtree(in_dir, ignore_errors=True)
-    shutil.rmtree(out_dir, ignore_errors=True)
-    in_dir.mkdir(parents=True)
-    dst = in_dir / f"{ARCH}.xlsx"
-    shutil.copy2(BASE, dst)
+def _make_site(tmp_path, name, mutate):
+    """Mutated copy of the shipped workbook as a site in a private tree (ADR-0137)."""
+    dst = isolated_tree.seed_site(tmp_path / "nc", ARCH, name)
     wb = openpyxl.load_workbook(dst)
     mutate(wb)
     wb.save(dst)
-    return name, dst, in_dir, out_dir
+    return name, dst
 
 
 @pytest.fixture
-def site():
+def site(tmp_path):
     """Mutated workbook with an OEM-named switch whose Function is `cor`."""
-    name, dst, in_dir, out_dir = _make_site("gl85-unknown-role", _misspell_one_switch)
-    yield name, dst
-    shutil.rmtree(in_dir, ignore_errors=True)
-    shutil.rmtree(out_dir, ignore_errors=True)
+    return _make_site(tmp_path, "gl85-unknown-role", _misspell_one_switch)
 
 
 @pytest.fixture
-def ext_site():
+def ext_site(tmp_path):
     """Same misspelling, but the peer is renamed to an `ext-*` sentinel."""
-    name, dst, in_dir, out_dir = _make_site(
-        "gl85-ext-sentinel",
-        lambda wb: _misspell_one_switch(wb, new_name="ext-fw-02"))
-    yield name, dst
-    shutil.rmtree(in_dir, ignore_errors=True)
-    shutil.rmtree(out_dir, ignore_errors=True)
+    return _make_site(tmp_path, "gl85-ext-sentinel",
+                      lambda wb: _misspell_one_switch(wb, new_name="ext-fw-02"))
 
 
 def test_validator_errors_on_unclassified_b_side(site):
@@ -108,19 +88,19 @@ def test_validator_errors_on_unclassified_b_side(site):
 
 
 def test_generator_refuses_rather_than_rendering_a_server(site):
-    name, _ = site
+    name, xlsx = site
     with pytest.raises(UnclassifiedPeerRoleError) as exc:
-        TopologyGenerator(REPO / "input" / ARCH / name / f"{ARCH}.xlsx", ARCH, name)
+        TopologyGenerator(xlsx, ARCH, name)
     msg = str(exc.value)
     assert OEM_NAME in msg and f"'{BOGUS_ROLE}'" in msg
     assert "refusing to render these as servers" in msg
 
 
 def test_generator_does_not_write_a_topology(site):
-    name, _ = site
+    name, xlsx = site
     out = REPO / "output" / ARCH / name / "topology"
     with pytest.raises(UnclassifiedPeerRoleError):
-        TopologyGenerator(REPO / "input" / ARCH / name / f"{ARCH}.xlsx", ARCH, name)
+        TopologyGenerator(xlsx, ARCH, name)
     assert not out.exists(), "generator wrote artifacts despite the role error"
 
 
@@ -129,7 +109,7 @@ def test_ext_sentinel_peer_is_skipped_by_both_validator_and_generator(ext_site):
     name, xlsx = ext_site
     result = validate_excel(str(xlsx))
     assert not [e for e in result.errors if "not a recognised role" in e], result.errors
-    TopologyGenerator(REPO / "input" / ARCH / name / f"{ARCH}.xlsx", ARCH, name)
+    TopologyGenerator(xlsx, ARCH, name)
 
 
 def test_validator_resolves_nodes_function_before_wire_map_role():

@@ -9,6 +9,80 @@
 #   - ztp_interfaces: Network interfaces for ZTP server
 #   - configure_ztp_ips: Flag to auto-configure IPs on those interfaces
 
+# ADR-0174 (nc-v9 H7): the ZTP server's upstream resolvers, decided and checked
+# before any service is stopped, disabled or reconfigured. An operator list
+# (ztp_upstream_dns, in inventory/group_vars/all/ztp_overrides.yml) wins. A
+# physical server keeps the resolvers it already has; split DNS (resolvectl
+# per-domain routing) stops the play instead. Air (an air-mgmt ZTP interface)
+# and a hand-written inventory without ztp_interfaces keep 8.8.8.8 / 8.8.4.4.
+- name: Decide whether this is a physical ZTP server
+  set_fact:
+    ztp_physical_server: "{{ (ztp_interfaces | default([]) | length > 0) and (ztp_interfaces | default([]) | selectattr('purpose', 'equalto', 'air-mgmt') | list | length == 0) }}"
+  when: configure_dhcp | default(true)
+
+- name: Read this server's upstream resolvers (physical ZTP server)
+  shell: |
+    for f in /run/systemd/resolve/resolv.conf /etc/resolv.conf; do
+      [ -r "$f" ] || continue
+      echo "@@file $f"
+      cat "$f"
+    done
+    if command -v resolvectl >/dev/null 2>&1; then
+      echo "@@resolvectl dns"
+      resolvectl dns 2>/dev/null
+      echo "@@resolvectl domain"
+      resolvectl domain 2>/dev/null
+    fi
+    exit 0
+  register: ztp_existing_resolvers
+  changed_when: false
+  when:
+    - configure_dhcp | default(true)
+    - ztp_upstream_dns is not defined
+    - ztp_physical_server | bool
+
+- name: Choose the ZTP server's upstream resolvers
+  set_fact:
+    ztp_dns_plan: "{{ ztp_existing_resolvers.stdout | default('') | ztp_resolver_plan(physical=ztp_physical_server | bool, has_override=ztp_upstream_dns is defined, override=ztp_upstream_dns | default(none), override_file=(inventory_dir | default('', true) or 'inventory') ~ '/group_vars/all/ztp_overrides.yml') }}"
+  when: configure_dhcp | default(true)
+
+- name: The ZTP server's upstream resolvers are usable
+  assert:
+    that: ztp_dns_plan.error == ''
+    fail_msg: "{{ ztp_dns_plan.error }}"
+    quiet: true
+  when: configure_dhcp | default(true)
+
+- name: Use the chosen upstream resolvers
+  set_fact:
+    ztp_dns_upstreams: "{{ ztp_dns_plan.upstreams }}"
+    ztp_dns_comment: "{{ ztp_dns_plan.comment }}"
+  when: configure_dhcp | default(true)
+
+- name: Look up the generated switch configs to serve (ERA-254)
+  stat:
+    path: "{{ playbook_dir }}/{{ config_output_dir | default('../exported-configurations-cli') }}/{{ hostvars[item].hostname | default(item) }}-config.sh"
+    get_checksum: false
+  delegate_to: localhost
+  become: false
+  loop: "{{ groups['switches'] | default([]) }}"
+  register: _generated_configs
+
+- name: Refuse a switch with no generated config to serve (ERA-254)
+  # Checked before the server changes: the copy below used to ignore a missing
+  # config, leaving that switch to ZTP from a previous run's file or none; an
+  # empty file would replace a working config with nothing.
+  # A site without switches loops over nothing.
+  assert:
+    that:
+      - item.stat.isreg | default(false)
+      - (item.stat.size | default(0)) > 0
+    fail_msg: "{{ 'Empty' if (item.stat.isreg | default(false)) else 'No' }} generated config {{ config_output_dir | default('../exported-configurations-cli') }}/{{ hostvars[item.item].hostname | default(item.item) }}-config.sh — run make generate first; nothing on the ZTP server was changed."
+    quiet: true
+  loop: "{{ _generated_configs.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
 - name: Display ZTP interface configuration
   debug:
     msg:
@@ -39,6 +113,88 @@
     - item.rc != 0
   loop_control:
     label: "{{ item.item.name }}"
+
+- name: Install required packages
+  apt:
+    name:
+      - nginx
+      - dnsmasq
+      - python3
+      - python3-pip
+    state: present
+    update_cache: yes
+  retries: 5
+  delay: 15
+  register: apt_result
+  until: apt_result is succeeded
+
+- name: Stage the dnsmasq candidate outside /etc/dnsmasq.d
+  file:
+    path: /var/lib/era-ztp/dnsmasq-candidate
+    state: "{{ item }}"
+    mode: '0700'
+  loop: [absent, directory]
+  when: configure_dhcp | default(true)
+
+- name: Render the dnsmasq candidate
+  template:
+    src: "{{ item.src }}"
+    dest: "/var/lib/era-ztp/dnsmasq-candidate/{{ item.dest }}"
+    mode: '0644'
+  loop:
+    - { src: dnsmasq-ztp.conf.j2, dest: ztp.conf }
+    - { src: dnsmasq.conf.j2, dest: dnsmasq.conf }
+  when: configure_dhcp | default(true)
+
+- name: Test the dnsmasq candidate with the other /etc/dnsmasq.d snippets
+  # Fails the run before dnsmasq is stopped or its files replaced, so the
+  # last working set stays in place and keeps serving (ERA-254).
+  shell: |
+    set -e
+    c=/var/lib/era-ztp/dnsmasq-candidate
+    mkdir -p "$c/test/dnsmasq.d"
+    for f in /etc/dnsmasq.d/*.conf; do
+      if [ -f "$f" ] && [ "$(basename "$f")" != ztp.conf ]; then cp "$f" "$c/test/dnsmasq.d/"; fi
+    done
+    cp "$c/ztp.conf" "$c/test/dnsmasq.d/ztp.conf"
+    sed 's|^conf-dir=[^,]*,|conf-dir='"$c"'/test/dnsmasq.d/,|' "$c/dnsmasq.conf" > "$c/test/dnsmasq.conf"
+    grep -q "^conf-dir=$c/test/dnsmasq.d/," "$c/test/dnsmasq.conf"
+    dnsmasq --test --conf-file="$c/test/dnsmasq.conf"
+  changed_when: false
+  when: configure_dhcp | default(true)
+
+- name: Stage the switch configs to serve (ERA-254)
+  # Built before dnsmasq is stopped: a config that cannot be read fails here
+  # and nothing on the server has changed yet.
+  file:
+    path: /var/lib/era-ztp/configs-candidate
+    state: "{{ item }}"
+    mode: '0700'
+  loop: [absent, directory]
+
+- name: Copy CLI switch configurations into the staged set
+  copy:
+    src: "{{ playbook_dir }}/{{ config_output_dir | default('../exported-configurations-cli') }}/{{ hostvars[item].hostname | default(item) }}-config.sh"
+    dest: "/var/lib/era-ztp/configs-candidate/{{ hostvars[item].hostname | default(item) }}-config.sh"
+    mode: '0755'
+  # Loop over the 'switches' parent group (children: core, csl, gsl, oob)
+  # so this works for collapsed (core) and dedicated_gpu (csl/gsl) archs.
+  loop: "{{ groups['switches'] | default([]) }}"
+  register: _air_configs
+
+- name: Serve software BFD to Air (Cumulus VX) switches
+  # Deploy in Air (ERA-48, ip_assignment_mode dhcp): Cumulus VX has no sx_bfd,
+  # so serve software BFD (offload disabled) to VX only (ADR-0170).
+  ansible.builtin.replace:
+    path: "{{ item.dest }}"
+    regexp: '^nv set router bfd offload enabled$'
+    replace: 'nv set router bfd offload disabled'
+  loop: "{{ _air_configs.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - item.dest is defined
+    - (hostvars[item.item].ip_assignment_mode | default('')) == 'dhcp'
 
 - name: Configure IP addresses on ZTP interfaces
   command: ip addr add {{ item.ip }}/{{ item.network.split('/')[1] }} dev {{ item.name }}
@@ -120,27 +276,46 @@
   when: ztp_server_oob_interface is defined
   tags: [networking]
 
-- name: Install required packages
-  apt:
-    name:
-      - nginx
-      - dnsmasq
-      - python3
-      - python3-pip
-    state: present
-    update_cache: yes
-  retries: 5
-  delay: 15
-  register: apt_result
-  until: apt_result is succeeded
+- name: Snapshot the served provisioning set for rollback (ERA-254)
+  # restore-previous-set.yml puts this back if any later step fails, and only
+  # when this task ran in the same run (`_ztp_snapshot`), never an older one.
+  shell: |
+    set -e
+    p=/var/lib/era-ztp/previous
+    rm -rf "$p"
+    mkdir -p "$p/configs"
+    chmod 0700 "$p"
+    if [ -d /var/www/ztp/configs ]; then cp -a /var/www/ztp/configs/. "$p/configs/"; fi
+    # Every other file the role replaces; one absent now is removed on restore.
+    for f in /etc/dnsmasq.conf /etc/dnsmasq.d/ztp.conf /var/www/ztp/scripts/ztp.sh /var/www/ztp/authorized_keys /var/www/ztp/ztp_server_key.pub /etc/nginx/sites-available/ztp /etc/nginx/sites-enabled/ztp /etc/nginx/sites-enabled/default /etc/nginx/.htpasswd /opt/ztp/manual-ztp.sh /var/www/ztp/index.html /etc/resolv.conf; do
+      echo "$f" >> "$p/paths"
+      if [ -e "$f" ] || [ -L "$f" ]; then mkdir -p "$p/files$(dirname "$f")"; cp -a "$f" "$p/files$f"; fi
+    done
+    for s in dnsmasq nginx systemd-resolved; do
+      if systemctl is-active --quiet "$s"; then touch "$p/$s-was-active"; fi
+      if systemctl is-enabled --quiet "$s"; then touch "$p/$s-was-enabled"; fi
+    done
+    touch "$p/complete"
+  changed_when: false
+  register: _ztp_snapshot
 
 - name: Stop dnsmasq after package install (will reconfigure before starting)
+  # A failure here is a failure of the run (and is rolled back), not ignored.
+  systemd:
+    name: dnsmasq
+    state: stopped
+    enabled: no
+  changed_when: false
+  when: configure_dhcp | default(true)
+
+- name: Stop dnsmasq where this role does not manage DHCP
   systemd:
     name: dnsmasq
     state: stopped
     enabled: no
   failed_when: false
   changed_when: false
+  when: not (configure_dhcp | default(true))
 
 - name: Create ZTP directories
   file:
@@ -195,20 +370,28 @@
     src: nginx-ztp.conf.j2
     dest: /etc/nginx/sites-available/ztp
     mode: '0644'
-  notify: restart nginx
+  # No deferred restart: "Restart nginx on the ZTP site" below runs inside the
+  # rescued block, so a failure after it is rolled back.
 
 - name: Enable nginx ZTP site
   file:
     src: /etc/nginx/sites-available/ztp
     dest: /etc/nginx/sites-enabled/ztp
     state: link
-  notify: restart nginx
+  # No deferred restart: "Restart nginx on the ZTP site" below runs inside the
+  # rescued block, so a failure after it is rolled back.
 
 - name: Remove default nginx site
   file:
     path: /etc/nginx/sites-enabled/default
     state: absent
-  notify: restart nginx
+  # No deferred restart: "Restart nginx on the ZTP site" below runs inside the
+  # rescued block, so a failure after it is rolled back.
+
+- name: Restart nginx on the ZTP site (ERA-254)
+  service:
+    name: nginx
+    state: restarted
 
 - name: Stop and disable systemd-resolved (conflicts with dnsmasq on port 53)
   systemd:
@@ -246,22 +429,26 @@
     msg: "{{ port_check.stdout_lines | select('search', ':53 ') | list | default(['Port 53 is free'], true) }}"
   when: configure_dhcp | default(true)
 
-- name: Configure dnsmasq for ZTP
-  template:
-    src: dnsmasq-ztp.conf.j2
+- name: Configure dnsmasq for ZTP (the tested candidate)
+  copy:
+    src: /var/lib/era-ztp/dnsmasq-candidate/ztp.conf
     dest: /etc/dnsmasq.d/ztp.conf
+    remote_src: yes
     mode: '0644'
     backup: yes
-  notify: restart dnsmasq
+  # No deferred restart: "Enable and start dnsmasq" below starts it inside
+  # setup-ztp-server.yml's rescue block, so a failed start is rolled back.
   when: configure_dhcp | default(true)
 
-- name: Configure dnsmasq main config
-  template:
-    src: dnsmasq.conf.j2
+- name: Configure dnsmasq main config (the tested candidate)
+  copy:
+    src: /var/lib/era-ztp/dnsmasq-candidate/dnsmasq.conf
     dest: /etc/dnsmasq.conf
+    remote_src: yes
     mode: '0644'
     backup: yes
-  notify: restart dnsmasq
+  # No deferred restart: "Enable and start dnsmasq" below starts it inside
+  # setup-ztp-server.yml's rescue block, so a failed start is rolled back.
   when: configure_dhcp | default(true)
 
 - name: Generate unified ZTP script (ONE script for all switches)
@@ -272,18 +459,42 @@
     owner: www-data
     group: www-data
 
-- name: Copy CLI switch configurations to ZTP server
+- name: Publish the switch password for ZTP (ztp.sh fetches it into a root-only file and removes it; ERA-219)
   copy:
-    src: "{{ playbook_dir }}/{{ config_output_dir | default('../exported-configurations-cli') }}/{{ hostvars[item].hostname | default(item) }}-config.sh"
-    dest: "/var/www/ztp/configs/{{ hostvars[item].hostname | default(item) }}-config.sh"
+    content: "{{ switch_password | default('Cumu1usLinux!') }}"
+    dest: /var/www/ztp/configs/switch-password
+    mode: '0640'
+    owner: www-data
+    group: www-data
+  diff: false
+  no_log: true
+
+- name: Publish the staged switch configurations (ERA-254)
+  copy:
+    src: "{{ item.dest }}"
+    dest: "/var/www/ztp/configs/{{ item.dest | basename }}"
+    remote_src: yes
     mode: '0755'
     owner: www-data
     group: www-data
-  # Loop over the 'switches' parent group (children: core, csl, gsl, oob)
-  # so this works for collapsed (core) and dedicated_gpu (csl/gsl) archs.
-  loop: "{{ groups['switches'] | default([]) }}"
-  when: groups['switches'] is defined and groups['switches'] | length > 0
-  ignore_errors: yes
+  loop: "{{ _air_configs.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Find the served switch configurations
+  find:
+    paths: /var/www/ztp/configs
+    patterns: '*-config.sh'
+  register: _served_configs
+
+- name: Stop serving configs of switches no longer in the inventory (ERA-254)
+  file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ _served_configs.files | default([]) }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  when: (item.path | basename) not in (_air_configs.results | default([]) | map(attribute='dest') | map('basename') | list)
 
 - name: Create reports directory
   file:
@@ -434,20 +645,6 @@
   loop_control:
     label: "{{ item.item.name }}"
 
-- name: Validate dnsmasq configuration
-  command: dnsmasq --test
-  register: dnsmasq_test
-  failed_when: false
-  changed_when: false
-  when: configure_dhcp | default(true)
-
-- name: Display dnsmasq config test result
-  debug:
-    msg: "{{ '✅ dnsmasq config OK' if dnsmasq_test.rc == 0 else '❌ dnsmasq config error: ' ~ dnsmasq_test.stderr }}"
-  when:
-    - configure_dhcp | default(true)
-    - dnsmasq_test.rc is defined
-
 - name: Enable and start dnsmasq
   systemd:
     name: dnsmasq
@@ -482,13 +679,7 @@
 
 - name: Configure server to use dnsmasq for DNS
   copy:
-    content: |
-      # DNS configuration for ZTP server
-      # Using local dnsmasq for resolution
-      nameserver 127.0.0.1
-      # Fallback to Google DNS
-      nameserver 8.8.8.8
-      nameserver 8.8.4.4
+    content: "{{ (['# DNS configuration for ZTP server', '# Using local dnsmasq for resolution', 'nameserver 127.0.0.1', ztp_dns_comment] + (ztp_dns_upstreams | map('regex_replace', '^', 'nameserver ') | list)) | join('\n') ~ '\n' }}"
     dest: /etc/resolv.conf
     mode: '0644'
     force: yes
@@ -507,7 +698,7 @@
   when: configure_dhcp | default(true)
 
 # The summary reports the scopes dnsmasq.conf.j2 actually rendered: one line
-# per listening ztp_interfaces entry, or the single legacy scope when a
+# per range on a listening interface, or the single legacy scope when a
 # hand-written inventory has no ztp_interfaces at all.
 - name: Build DHCP scope summary lines
   set_fact:
@@ -516,10 +707,13 @@
       {%- if ztp_interfaces is defined and ztp_interfaces | length > 0 -%}
       {%-   for iface in ztp_interfaces if iface.dnsmasq_listen | default(false) -%}
       {%-     set network = iface.network | regex_replace('\.\d+/\d+$', '') -%}
-      {%-     set _ = lines.append('  ' ~ iface.name ~ ' (' ~ iface.purpose | default('ztp') ~ '): '
-                ~ iface.dhcp_range_start | default(network ~ '.100') ~ ' - '
-                ~ iface.dhcp_range_end | default(network ~ '.200')
-                ~ '  gateway ' ~ iface.gateway | default(network ~ '.1')) -%}
+      {%-     set primary = {'start': iface.dhcp_range_start | default(network ~ '.100'),
+                             'end': iface.dhcp_range_end | default(network ~ '.200')} -%}
+      {%-     for scope in [primary] + (iface.dhcp_extra_ranges | default([])) -%}
+      {%-       set _ = lines.append('  ' ~ iface.name ~ ' (' ~ iface.purpose | default('ztp') ~ '): '
+                  ~ scope.start ~ ' - ' ~ scope.end
+                  ~ '  gateway ' ~ iface.gateway | default(network ~ '.1')) -%}
+      {%-     endfor -%}
       {%-   endfor -%}
       {%- else -%}
       {%-   set _ = lines.append('  ' ~ dnsmasq_interface | default('eth0') ~ ' (legacy): '
@@ -583,3 +777,8 @@
       - "  Cumulus version, BGP status, and EVPN VNIs for all switches."
       - ""
       - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+- name: Drop this run's rollback snapshot after success (ERA-254)
+  file:
+    path: /var/lib/era-ztp/previous
+    state: absent

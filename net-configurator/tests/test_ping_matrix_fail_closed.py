@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 
 import jinja2
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parent.parent
@@ -181,9 +182,9 @@ def test_expected_isolation_uses_the_fast_probe():
     """
     fire_task = _task("Push and fire")["ansible.builtin.shell"]
     fire = fire_task["cmd"] + fire_task["stdin"]
-    assert '_px() { ping -c 1 -W 1' in fire
+    assert '_px() { _ping -c 1 -W 1' in fire
     # The warm-up must short-circuit: no `;` chaining the two pings.
-    assert '_p() { ping -c 1 -W 3 "$1" -I "$2" >/dev/null 2>&1 || ping' in fire
+    assert '_p() { _ping -c 1 -W 3 "$1" -I "$2" || _ping' in fire
     # Every CROSS-VRF-labelled call site uses the fast probe.
     for line in fire.splitlines():
         if "CROSS-VRF" in line and ("_p " in line or "_px " in line):
@@ -346,3 +347,148 @@ def test_collect_script_classifies_each_failure_and_honours_the_bound(tmp_path):
                 for l in out.splitlines() if l.startswith("FROM:")}
     assert reported == set(servers) - {"s002", "s003", "s004", "s005"}
     assert _peak_concurrency(events.read_text().splitlines()) == batch
+
+
+# ERA-218 review: a CROSS-VRF probe counts as isolation only when ping ran and
+# reported loss (rc 1 with its statistics line). The rendered script runs under
+# bash against a stub ping; the results go through the playbook's own tally.
+_PM_DEVICES = {
+    "gpu-01": {"role": "compute", "bond_ip": "172.16.178.201/24"},
+    "storage-01": {"role": "storage", "bond_ip1": "172.16.180.101/24"},
+    "support-01": {"role": "support", "bond_ip1": "172.16.179.11/24"},
+}
+_PM_COMMON = {"cpu_vlan": 300, "cpu_gateway": "172.16.178.1", "support_vlan": 400,
+              "support_gateway": "172.16.179.1", "storage_vlan": 500,
+              "storage_gateway": "172.16.180.1", "cpu_vrf": "INBAND",
+              "support_vrf": "STORAGE", "storage_vrf": "STORAGE"}
+_PM_REPLY = "172.16.179.1,172.16.180.101"   # support-01's same-VRF targets
+_PM_PING = """#!{py}
+import os, sys
+dst = next(x for x in sys.argv[1:] if x[0].isdigit() and x.count(".") == 3
+           and x != sys.argv[sys.argv.index("-I") + 1])
+mode = "reply" if dst in os.environ["REPLY"].split(",") else os.environ["MODE"]
+if mode == "bind":
+    print("ping: bind: Cannot assign requested address", file=sys.stderr); sys.exit(2)
+if mode == "netunreach":
+    print("ping: connect: Network is unreachable", file=sys.stderr); sys.exit(2)
+if mode == "missing":
+    print("bash: ping: command not found", file=sys.stderr); sys.exit(127)
+if mode == "unparseable":
+    sys.exit(1)
+got = 1 if mode == "reply" else 0
+print(f"--- {{dst}} ping statistics ---")
+print(f"1 packets transmitted, {{got}} received, {{100 - 100 * got}}% packet loss, time 0ms")
+sys.exit(0 if got else 1)
+"""
+
+
+def _pm_run(tmp_path, mode):
+    import shlex
+    import subprocess
+    import sys
+
+    env = jinja2.Environment(extensions=["jinja2.ext.do"])
+    env.filters["regex_replace"] = lambda v, p, r: re.sub(p, r, str(v))
+    env.filters["quote"] = lambda s: shlex.quote(str(s))
+    fire = _task("Push and fire")["ansible.builtin.shell"]
+    hosts = sorted(_PM_DEVICES)
+    script = env.from_string(fire["stdin"]).render(
+        item="support-01", server_groups=hosts, devices=_PM_DEVICES, common=_PM_COMMON,
+        pm_run_token="t1",
+        hostvars={h: {"ansible_host": "192.0.2.1"} for h in hosts})
+    script = script.split("\n", 1)[1].replace(
+        "R=/tmp/ping-matrix-results.txt", f"R={tmp_path / 'results.txt'}")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "ping").write_text(_PM_PING.format(py=sys.executable))
+    (bin_dir / "ping").chmod(0o755)
+    subprocess.run(["bash", "-c", script], check=True, timeout=60, env={
+        "PATH": f"{bin_dir}:/usr/bin:/bin", "REPLY": _PM_REPLY, "MODE": mode})
+    lines = ["FROM:support-01|" + ln for ln in
+             (tmp_path / "results.txt").read_text().splitlines() if "|" in ln]
+    cross = [ln for ln in lines if ln.endswith("|CROSS-VRF")]
+    assert len(cross) >= 2, lines   # gpu-01 and cpu-gw
+    return cross, _tally(lines, ["support-01"])
+
+
+def _pm_lines(tmp_path, mode):
+    _pm_run(tmp_path, mode)
+    return (tmp_path / "results.txt").read_text().splitlines()
+
+
+@pytest.mark.parametrize("mode, rc, evidence, verdict", [
+    ("loss", 1, "1 packets transmitted, 0 received, 100% packet loss, time 0ms", "FAIL"),
+    ("bind", 2, "ping: bind: Cannot assign requested address", "ERROR"),
+    ("unparseable", 1, "no output", "ERROR"),
+])
+def test_every_probe_leaves_its_command_rc_and_statistics_line(tmp_path, mode, rc, evidence, verdict):
+    lines = _pm_lines(tmp_path, mode)
+    probes = [ln.split("|") for ln in lines if ln.startswith("PROBE|")]
+    results = [ln.split("|") for ln in lines if ln.split("|")[0] in ("PASS", "FAIL", "ERROR")]
+    assert results
+    for status, iface, _target, ip, tag in results:
+        src = iface[iface.index("(") + 1:-1]
+        mine = [p for p in probes if p[1].endswith(f" {ip} -I {src}")]
+        assert mine, (status, ip)
+        assert mine[-1][4] == status          # the last ping decided the verdict
+        if tag == "CROSS-VRF":
+            assert mine[-1][1:] == [f"ping -c 1 -W 1 {ip} -I {src}", f"rc={rc}", evidence, verdict]
+        else:
+            assert mine[-1][2:] == ["rc=0", "1 packets transmitted, 1 received, 0% packet loss, time 0ms", "PASS"]
+
+
+def test_collector_forwards_errors_and_probe_lines(tmp_path):
+    import os
+    import subprocess
+
+    stub = tmp_path / "sshpass"
+    stub.write_text("#!/bin/bash\n"
+                    "echo 'ERROR|bond0(1.1.1.1)|x|1.1.1.9|CROSS-VRF'\n"
+                    "echo 'PROBE|ping -c 1 -W 1 1.1.1.9 -I 1.1.1.1|rc=2|ping: bind: x|ERROR'\n"
+                    "echo 'DONE T'\n")
+    stub.chmod(0o755)
+    script = _env().from_string(_task("Collect results")["shell"]).render(
+        server_groups=["a"], hostvars={"a": {"ansible_host": "10.0.0.1"}},
+        collect_batch_size=4, pm_run_token="T")
+    out = subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True,
+                         env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}).stdout
+    assert "FROM:a|ERROR|bond0(1.1.1.1)|x|1.1.1.9|CROSS-VRF" in out.splitlines()
+    assert "FROM:a|PROBE|ping -c 1 -W 1 1.1.1.9 -I 1.1.1.1|rc=2|ping: bind: x|ERROR" in out.splitlines()
+    ctx = _tally(out.splitlines(), ["a"])
+    assert ctx["pm_unexpected"] == ["FROM:a|ERROR|bond0(1.1.1.1)|x|1.1.1.9|CROSS-VRF"] and ctx["_fails"]
+
+
+def test_report_counts_errors_as_unexpected_and_keeps_probe_lines_out_of_the_tally():
+    env = _env()
+    env.filters["strftime"] = lambda fmt: "T"
+    lines = ["FROM:a|PASS|bond0(1.1.1.1)|b|1.1.1.2|INBAND",
+             "FROM:a|PROBE|ping -c 1 -W 3 1.1.1.2 -I 1.1.1.1|rc=0|1 packets transmitted, 1 received|PASS",
+             "FROM:a|ERROR|bond0(1.1.1.1)|c|1.1.1.3|CROSS-VRF",
+             "FROM:a|PROBE|ping -c 1 -W 1 1.1.1.3 -I 1.1.1.1|rc=2|ping: bind: x|ERROR"]
+    report = env.from_string(_task("Generate ping matrix report")["copy"]["content"]).render(
+        server_groups=["a"], common={}, collect_results={"stdout_lines": lines})
+    assert "SUMMARY:  1 passed  |  1 unexpected failures  |  0 expected cross-VRF  |  0 no data" in report
+    assert "out of 2 total pings" in report
+    assert "probe did not complete" in report
+    assert "|PROBE|" not in report
+
+
+def test_per_probe_log_is_written_beside_the_report():
+    write = _task("Write the per-probe log")["copy"]
+    fetch = _task("Fetch the per-probe log")["fetch"]
+    assert "'|PROBE|' in line" in write["content"]
+    assert fetch["src"] == write["dest"]
+    assert fetch["dest"] == "{{ local_report | dirname }}/ping-matrix-probes.txt"
+
+
+def test_cross_vrf_loss_reported_by_ping_is_expected_isolation(tmp_path):
+    cross, ctx = _pm_run(tmp_path, "loss")
+    assert all(ln.split("|")[1] == "FAIL" for ln in cross), cross
+    assert ctx["pm_unexpected"] == [] and not ctx["_fails"]
+
+
+@pytest.mark.parametrize("mode", ["bind", "netunreach", "missing", "unparseable"])
+def test_a_cross_vrf_probe_that_did_not_run_is_an_error_never_isolation(tmp_path, mode):
+    cross, ctx = _pm_run(tmp_path, mode)
+    assert all(ln.split("|")[1] == "ERROR" for ln in cross), cross
+    assert set(cross) <= set(ctx["pm_unexpected"]) and ctx["_fails"]

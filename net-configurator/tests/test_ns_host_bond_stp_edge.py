@@ -27,7 +27,7 @@ STP_RE = re.compile(r"^nv set interface (\S+) bridge domain br_default stp (admi
 
 # Both committed sites; host leaves render from the core role as core/csl (default) or cl (largescale).
 CONFIGS = sorted(PROJECT_ROOT.glob("output/*/*/configs/*-config.sh"))
-CONFIGS = [p for p in CONFIGS if p.parts[-3] in ("default", "largescale")]
+CONFIGS = [p for p in CONFIGS if p.parts[-3] in ("default", "largescale", "l2-storage")]
 CORE_CONFIGS = [p for p in CONFIGS if p.name.startswith(("core", "csl", "cl-"))]
 NON_CORE_CONFIGS = [p for p in CONFIGS if p not in CORE_CONFIGS]
 

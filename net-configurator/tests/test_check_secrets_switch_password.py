@@ -350,12 +350,38 @@ def test_placeholder_policy_relaxes_complexity_but_not_placeholders():
 
 
 def test_cli_policy_flag_and_env(tmp_path, monkeypatch):
+    weak = tmp_path / "weak.yml"
+    weak.write_text('switch_ansible_password: "rackaccess2026"\n')  # pragma: allowlist secret
+    assert _cli("--file", str(weak)).returncode == 1
     p = tmp_path / "secrets.yml"
-    p.write_text('switch_ansible_password: "rackaccess2026"\n')  # pragma: allowlist secret
-    assert _cli("--file", str(p)).returncode == 1
+    p.write_text(f'switch_ansible_password: "{GOOD}"\n')
     assert _cli("--file", str(p), "--policy", "placeholder").returncode == 0
     monkeypatch.setenv(cs.POLICY_ENV, "placeholder")
-    assert _cli("--file", str(p)).returncode == 0
+    r = _cli("--file", str(p))
+    assert r.returncode == 0 and "(placeholder)" in r.stdout
+
+
+def test_placeholder_policy_cannot_pass_a_password_the_hardened_switch_refuses(tmp_path, monkeypatch):
+    """ADR-0078 D7c: every generated config enables hardening, so a password that
+    passes only `placeholder` fails at generate time, naming the combination."""
+    weak = "rackaccess2026"  # pragma: allowlist secret
+    assert cs.password_problems(weak, policy="placeholder") == []
+    problems = cs.switch_password_problems(weak, policy="placeholder")
+    assert len(problems) == 1
+    assert "SECRETS_PASSWORD_POLICY=placeholder" in problems[0] and "D7c" in problems[0]
+    assert "has no uppercase letter" in problems[0] and weak not in problems[0]
+    assert cs.switch_password_problems(GOOD, policy="placeholder") == []
+    assert cs.switch_password_problems("CHANGE_ME", policy="placeholder") == [  # pragma: allowlist secret
+        cs.PLACEHOLDER_PROBLEM]
+    p = tmp_path / "secrets.yml"
+    p.write_text(f'switch_ansible_password: "{weak}"\n')
+    for argv, env in ((("--policy", "placeholder"), None), ((), "placeholder")):
+        if env:
+            monkeypatch.setenv(cs.POLICY_ENV, env)
+        r = _cli("--file", str(p), *argv)
+        assert r.returncode == 1, r.stdout
+        assert "switch_ansible_password passes SECRETS_PASSWORD_POLICY=placeholder" in r.stdout
+        assert "cannot relax switch passwords" in r.stdout and weak not in r.stdout
 
 
 def test_makefile_passes_policy_variable():

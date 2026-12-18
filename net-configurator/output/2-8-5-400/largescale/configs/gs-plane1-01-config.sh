@@ -102,6 +102,9 @@ nv set system message pre-login '###############################################
 nv set system message post-login '####################################################################
 #       You are successfully logged in to: gs-plane1-01 - site: largescale / arch: 2-8-5-400
 ####################################################################'
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
 nv set system ssh-server state enabled
 
 #============================================================================

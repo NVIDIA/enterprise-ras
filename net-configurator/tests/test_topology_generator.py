@@ -20,6 +20,8 @@ SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+sys.path.insert(0, str(Path(__file__).parent))
+from _shadow_stub import write_hasher, write_history, write_shadow  # noqa: E402
 from utils import generate_mac, reset_mac_registry
 from topology_generator import (
     parse_swp_port,
@@ -1214,6 +1216,65 @@ class TestResolveInfraNodes:
         assert result["mode"] == "l2"
 
 
+def _run_apply_with_shadow(tmp_path, script, password, current, history=(),
+                           chpasswd_rc=0, chpasswd_writes=True, nv_stub=None,
+                           xtrace=False):
+    """Run a generated apply.sh against a stand-in /etc/shadow (ADR-0078 D7d).
+
+    `current` is the password shadow verifies before the run. The chpasswd
+    stub models the measured VX 5.18.3 behaviour: it refuses a password that
+    is the current one or in `history` ("already been used"), otherwise
+    writes it to shadow (unless `chpasswd_writes` is False, i.e. the password
+    stops verifying). Returns (proc, chpasswd input or None, systemctl calls).
+    """
+    import os
+    import subprocess
+
+    era_dir = tmp_path / "opt-era"
+    era_dir.mkdir()
+    for f in ("oob-switch-01", "cust-net-edge-02"):
+        (era_dir / f"{f}-config.sh").write_text("# stub nvue config\n")
+    shadow = tmp_path / "shadow"
+    used = tmp_path / "history"
+    hasher = tmp_path / "hash.py"
+    write_shadow(shadow, current)
+    write_history(used, history)
+    write_hasher(hasher)
+    script = script.replace("/opt/era", str(era_dir)).replace("/etc/shadow", str(shadow))
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    marker = tmp_path / "chpasswd.in"
+    calls = tmp_path / "systemctl.calls"
+    write = (f"printf 'cumulus:%s:20000:0:180:15:::\\n' \"$h\" > {shadow}\n"
+             if chpasswd_writes else "")
+    (stub_dir / "chpasswd").write_text(
+        "#!/bin/bash\n"
+        f"IFS= read -r line; printf '%s' \"$line\" > {marker}\n"
+        f"[ {chpasswd_rc} -eq 0 ] || exit {chpasswd_rc}\n"
+        f"h=$(printf '%s' \"${{line#cumulus:}}\" | python3 {hasher})\n"
+        f"if grep -qF \":$h:\" {shadow} {used}; then\n"
+        "  echo 'chpasswd: The password has already been used.' >&2; exit 1\n"
+        "fi\n" + write)
+    (stub_dir / "nv").write_text(nv_stub or (
+        "#!/bin/bash\n"
+        'if [ "$1" = "config" ] && [ "$2" = "show" ]; then\n'
+        '  echo "nv set system hostname oob-switch-01"\n'
+        "fi\n"
+        "exit 0\n"))
+    (stub_dir / "systemctl").write_text(f'#!/bin/bash\necho "$*" >> {calls}\n')
+    (stub_dir / "ip").write_text("#!/bin/bash\nexit 0\n")
+    # Keep the 6x20s retry backoff from making a failing test take 2 minutes.
+    (stub_dir / "sleep").write_text("#!/bin/bash\nexit 0\n")
+    for f in stub_dir.iterdir():
+        f.chmod(0o755)
+    env = dict(os.environ, PATH=f"{stub_dir}:{os.environ['PATH']}")
+    proc = subprocess.run(["bash", "-x"] if xtrace else ["bash"], input=script,
+                          capture_output=True, text=True, env=env, timeout=60)
+    return (proc,
+            marker.read_text() if marker.exists() else None,
+            calls.read_text().splitlines() if calls.exists() else [])
+
+
 class TestSwitchNIPasswordNotLeaked:
     """Regression for the chpasswd xtrace leak in build_switch_ni_commands.
 
@@ -1294,8 +1355,6 @@ class TestSwitchNIPasswordNotLeaked:
         """Behavioral end-to-end: run apply.sh under `bash -x` with chpasswd /
         nv / systemctl / ip stubbed. Assert the password reaches chpasswd but
         never appears in the xtrace stderr."""
-        import os
-        import subprocess
         import shutil
 
         if shutil.which("bash") is None:
@@ -1304,55 +1363,84 @@ class TestSwitchNIPasswordNotLeaked:
         build = self._builder()
         cmds = build("oob-switch-01", "# nvue config\n", "172.20.0.5", self.PASSWORD)
         script = self._decode_apply_script(cmds)
-
-        # Redirect the hardcoded absolute paths into tmp_path so we don't need
-        # root, and so the sourced config file exists.
-        era_dir = tmp_path / "opt-era"
-        era_dir.mkdir()
-        (era_dir / "oob-switch-01-config.sh").write_text("# stub nvue config\n")
-        script = script.replace("/opt/era", str(era_dir))
-
-        # Stub every external command the script calls. chpasswd records the
-        # user:password pair it receives so we can prove the password was set.
-        stub_dir = tmp_path / "bin"
-        stub_dir.mkdir()
-        marker = tmp_path / "chpasswd.out"
-        (stub_dir / "chpasswd").write_text(
-            f'#!/bin/bash\ncat > {marker}\n'
-        )
-        # `nv` must behave like a switch on which the apply SUCCEEDED: a bare
-        # `exit 0` stub reproduces the cust-net-edge-02 bug (apply reports
-        # success, nothing applied) and is now correctly rejected by the
-        # applied-config read-back. See TestSwitchNIApplyVerifiesAppliedState,
-        # which pins that rejection deliberately.
-        (stub_dir / "nv").write_text(
-            "#!/bin/bash\n"
-            'if [ "$1" = "config" ] && [ "$2" = "show" ]; then\n'
-            '  echo "nv set system hostname oob-switch-01"\n'
-            "fi\n"
-            "exit 0\n"
-        )
-        for name in ("systemctl", "ip"):
-            (stub_dir / name).write_text("#!/bin/bash\nexit 0\n")
-        for f in stub_dir.iterdir():
-            f.chmod(0o755)
-
-        env = dict(os.environ, PATH=f"{stub_dir}:{os.environ['PATH']}")
-        proc = subprocess.run(
-            ["bash", "-x"], input=script, capture_output=True, text=True, env=env
-        )
+        # `nv` behaves like a switch on which the apply SUCCEEDED: a bare
+        # `exit 0` stub reproduces the cust-net-edge-02 bug and is rejected by
+        # the applied-config read-back (TestSwitchNIApplyVerifiesAppliedState).
+        proc, pair, _ = _run_apply_with_shadow(
+            tmp_path, script, self.PASSWORD, current=self.OLD_PASSWORD, xtrace=True)
 
         assert proc.returncode == 0, (
             f"apply.sh exited {proc.returncode}\nSTDERR:\n{proc.stderr}"
         )
         # 1. Password was actually set.
-        assert marker.read_text().strip() == f"cumulus:{self.PASSWORD}", \
+        assert pair == f"cumulus:{self.PASSWORD}", \
             "chpasswd did not receive the expected cumulus:<password> pair"
         # 2. Password did NOT leak into the xtrace stream (the journal target).
         assert self.PASSWORD not in proc.stderr, (
             "plaintext password leaked into xtrace stderr — the set +x/-x "
-            "wrap around chpasswd has regressed"
+            "wrap around chpasswd or the verifier has regressed"
         )
+
+    OLD_PASSWORD = "Old!hardened-pw9"  # pragma: allowlist secret
+
+    def _script(self):
+        cmds = self._builder()("oob-switch-01", "# nvue config\n", "172.20.0.5", self.PASSWORD)
+        return self._decode_apply_script(cmds)
+
+    def test_refused_password_fails_the_unit_and_keeps_it_enabled(self, tmp_path):
+        """ERA-201: the config enables password hardening, so chpasswd can
+        refuse the password. apply.sh must exit non-zero and must not disable
+        era-apply.service, instead of reporting a switch on the factory
+        password as provisioned."""
+        proc, _, calls = _run_apply_with_shadow(
+            tmp_path, self._script(), self.PASSWORD, current=self.OLD_PASSWORD,
+            chpasswd_rc=1)
+        assert proc.returncode != 0, proc.stderr
+        assert "chpasswd refused" in proc.stderr
+        assert calls == [], calls
+
+    def test_same_password_rerun_skips_chpasswd_and_disables_the_unit(self, tmp_path):
+        """ADR-0078 D7d. Measured on VX 5.18.3: chpasswd refuses the reused
+        password after the config applied, and the unit stayed enabled and
+        failed. The password already verifies, so it is not set again."""
+        proc, pair, calls = _run_apply_with_shadow(
+            tmp_path, self._script(), self.PASSWORD, current=self.PASSWORD, xtrace=True)
+        assert proc.returncode == 0, proc.stderr
+        assert pair is None, "chpasswd ran for a password that already verifies"
+        assert "already verifies" in proc.stderr
+        assert "disable era-apply.service" in calls
+        assert self.PASSWORD not in proc.stdout + proc.stderr
+
+    def test_fresh_password_rotation_runs_chpasswd_and_disables_the_unit(self, tmp_path):
+        proc, pair, calls = _run_apply_with_shadow(
+            tmp_path, self._script(), self.PASSWORD, current=self.OLD_PASSWORD, xtrace=True)
+        assert proc.returncode == 0, proc.stderr
+        assert pair == f"cumulus:{self.PASSWORD}"
+        assert "disable era-apply.service" in calls
+        assert self.PASSWORD not in proc.stdout + proc.stderr
+
+    def test_wrong_password_is_still_refused_and_keeps_the_unit_enabled(self, tmp_path):
+        """A password that does not verify and that history refuses (an older
+        one from secrets.yml) still fails the unit, left enabled."""
+        proc, pair, calls = _run_apply_with_shadow(
+            tmp_path, self._script(), self.PASSWORD, current=self.OLD_PASSWORD,
+            history=[self.PASSWORD], xtrace=True)
+        assert proc.returncode != 0, proc.stderr
+        assert pair == f"cumulus:{self.PASSWORD}"
+        assert "chpasswd refused" in proc.stderr
+        assert calls == [], calls
+        assert self.PASSWORD not in proc.stdout + proc.stderr
+
+    def test_post_apply_detection_fires_when_the_password_stops_verifying(self, tmp_path):
+        """chpasswd exits 0 but the password does not verify afterwards. This
+        is detection only: the unit fails, left enabled; access is not restored."""
+        proc, _, calls = _run_apply_with_shadow(
+            tmp_path, self._script(), self.PASSWORD, current=self.OLD_PASSWORD,
+            chpasswd_writes=False, xtrace=True)
+        assert proc.returncode != 0, proc.stderr
+        assert "does not verify after provisioning" in proc.stderr
+        assert calls == [], calls
+        assert self.PASSWORD not in proc.stdout + proc.stderr
 
 
 class TestOobSubnetsDerivedFromVlans:
@@ -1548,9 +1636,7 @@ class TestSwitchNIApplySilentFailureIsCaught:
 
     def _run(self, tmp_path, nv_stub_body):
         import base64
-        import os
         import shutil
-        import subprocess
         if shutil.which("bash") is None:
             pytest.skip("bash unavailable")
 
@@ -1560,24 +1646,10 @@ class TestSwitchNIApplySilentFailureIsCaught:
         script = base64.b64decode(
             re.search(r"echo '([^']+)'", line).group(1)).decode()
 
-        era_dir = tmp_path / "opt-era"
-        era_dir.mkdir()
-        (era_dir / f"{self.HOSTNAME}-config.sh").write_text("# stub\n")
-        script = script.replace("/opt/era", str(era_dir))
-
-        stub_dir = tmp_path / "bin"
-        stub_dir.mkdir()
-        (stub_dir / "nv").write_text(nv_stub_body)
-        for name in ("systemctl", "ip", "chpasswd"):
-            (stub_dir / name).write_text("#!/bin/bash\nexit 0\n")
-        # Keep the 6x20s retry backoff from making this test take 2 minutes.
-        (stub_dir / "sleep").write_text("#!/bin/bash\nexit 0\n")
-        for f in stub_dir.iterdir():
-            f.chmod(0o755)
-
-        env = dict(os.environ, PATH=f"{stub_dir}:{os.environ['PATH']}")
-        return subprocess.run(["bash"], input=script, capture_output=True,
-                              text=True, env=env)
+        # The password already verifies, so chpasswd is skipped (ADR-0078 D7d).
+        proc, _, _ = _run_apply_with_shadow(tmp_path, script, "pw", current="pw",  # pragma: allowlist secret
+                                            nv_stub=nv_stub_body)
+        return proc
 
     # nvued as observed: exits 0 for everything, applies nothing.
     SILENT_FAILURE_STUB = "#!/bin/bash\nexit 0\n"

@@ -39,8 +39,20 @@
         prompt: "Press Enter to continue with ZTP setup, or Ctrl+C to cancel"
       when: prompt_before_setup | default(false)
 
-  roles:
-    - role: ztp-server
+  tasks:
+    # ERA-254: a failure after the role snapshotted the served set puts that
+    # set back (restore-previous-set.yml) instead of leaving it half replaced.
+    - name: Set up the ZTP server
+      block:
+        - name: Run the ztp-server role
+          ansible.builtin.include_role:
+            name: ztp-server
+            public: true
+      rescue:
+        - name: Restore the previous provisioning set
+          ansible.builtin.include_role:
+            name: ztp-server
+            tasks_from: restore-previous-set
 
   post_tasks:
     - name: Generate CLI configurations for all switches

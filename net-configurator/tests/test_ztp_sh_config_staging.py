@@ -14,10 +14,14 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from jinja2 import Environment, FileSystemLoader
+
+sys.path.insert(0, str(Path(__file__).parent))
+from _shadow_stub import write_shadow  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent
 TEMPLATE = NC / "roles" / "ztp-server" / "templates" / "ztp.sh.j2"
@@ -30,11 +34,17 @@ def _functions(tmp_path):
         switch_password="pw", switch_user="cumulus",  # pragma: allowlist secret
         cumulus_target_release="", ztp_monitoring_config="")
     funcs = []
-    for name in ("log", "install_ldap_packages", "load_configuration"):
+    for name in ("log", "install_ldap_packages", "password_verifies",
+                 "stage_password", "load_configuration"):
         m = re.search(rf"^function {name}\(\) ?\{{.*?^\}}$", out, re.M | re.S)
         assert m, f"function {name} not found in rendered ztp.sh"
         funcs.append(m.group(0))
-    return "\n".join(funcs).replace("/tmp/config-", f"{tmp_path}/config-")
+    # The switch already verifies "pw", so the password is not re-staged and
+    # the post-apply check passes (ADR-0078 D7d); this file tests staging only.
+    shadow = tmp_path / "shadow"
+    write_shadow(shadow, "pw")  # pragma: allowlist secret
+    return ("\n".join(funcs).replace("/tmp/config-", f"{tmp_path}/config-")
+            .replace("/etc/shadow", str(shadow)))
 
 
 def _run(tmp_path, wget_rc=0, source_rc=0, leftover_log=False, ldap_step=""):
@@ -49,6 +59,7 @@ def _run(tmp_path, wget_rc=0, source_rc=0, leftover_log=False, ldap_step=""):
     (bin_dir / "wget").write_text(
         "#!/bin/bash\n"
         f"[ {wget_rc} -eq 0 ] || exit {wget_rc}\n"
+        "case \"$3\" in */switch-password) printf pw > \"$2\"; exit 0 ;; esac\n"  # ERA-219 fetch
         "cat > \"$2\" <<'CFG'\n"
         f"printf '%s %s\\n' \"${{BASH_SOURCE[0]}}\" \"$(stat -c %a \"${{BASH_SOURCE[0]}}\")\" > {rec}\n"
         f"return {source_rc}\n"

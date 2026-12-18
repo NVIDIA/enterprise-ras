@@ -43,15 +43,19 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
+import isolated_tree  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent
-_SHIPPED_SITES = ("default", "largescale")
+_SHIPPED_SITES = ("default", "largescale", "l2-storage")
 
 # VRFs whose subnets MUST reach cust-net-edge.
 _ADVERTISED_VRFS = frozenset({"INBAND", "OOB"})
 # VRFs that must NEVER be advertised — the East/West compute fabric is
 # deliberately isolated from the customer network.
 _ISOLATED_VRFS = frozenset({"GPU"})
+# VRFs routed by their own VRF and uplink, so absent from ERA_PREFIXES by
+# design (test_storage_vrf_does_not_warn); the l2-storage example carries one.
+_SEPARATELY_ROUTED_VRFS = frozenset({"STORAGE"})
 
 _ERA_RULE = re.compile(
     r"prefix-list ERA_PREFIXES rule \d+ match (\S+) max-prefix-len (\d+)")
@@ -92,7 +96,7 @@ def _vlan_subnets(xlsx):
 
 
 def _cases():
-    for xlsx in sorted(NC.glob("input/*/*/*.xlsx")):
+    for xlsx in isolated_tree.published_workbooks():
         arch, site = xlsx.parts[-3], xlsx.parts[-2]
         if site not in _SHIPPED_SITES:
             continue
@@ -156,6 +160,8 @@ def test_isolated_vrf_subnets_are_not_advertised(arch, site, xlsx):
         if _covered(net, rules):
             leaked.append(f"{vrf} {sn}")
     if not checked:
+        if arch.endswith("-NA"):
+            return  # ADR-0150: inference-only, no E/W fabric, so no isolated VRF to leak
         pytest.skip(f"{arch}/{site}: no isolated-VRF subnets declared")
     assert not leaked, (
         f"{arch}/{site}: isolated-VRF subnets ARE advertised by ERA_PREFIXES: "
@@ -174,7 +180,7 @@ def test_no_unclassified_vrf_slips_through(arch, site, xlsx):
     subnets = _vlan_subnets(xlsx)
     if not subnets:
         pytest.skip(f"{arch}/{site}: no VLAN subnets")
-    known = _ADVERTISED_VRFS | _ISOLATED_VRFS
+    known = _ADVERTISED_VRFS | _ISOLATED_VRFS | _SEPARATELY_ROUTED_VRFS
     unknown = sorted({v for v, _, _ in subnets if v and v.upper() not in known})
     assert not unknown, (
         f"{arch}/{site}: VRF(s) {unknown} carry subnets but are classified "

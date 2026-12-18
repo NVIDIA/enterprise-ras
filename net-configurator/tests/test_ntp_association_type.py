@@ -21,7 +21,6 @@ so the address still renders through `| quote` and the type comes from a closed
 whitelist — neither half can carry a spaced or injected value.
 """
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -32,16 +31,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
 import yaml
+import isolated_tree  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent
 ARCH = "2-8-9-800"
 ARCHS = ["2-4-3-200", "2-4-5-800", "2-8-5-200",
          "2-8-9-400", "2-8-9-400-SP", "2-8-9-800"]
 NTP_RE = re.compile(r"nv set system ntp server (\S+)(.*)$")
-_COPY_IGNORE = shutil.ignore_patterns(
-    "output", "archive", ".git", ".venv*", "__pycache__", "*.pyc",
-    ".pytest_cache", ".era-secrets", "legacy",
-)
 
 
 def test_every_role_template_emits_association_type():
@@ -96,8 +92,8 @@ def test_per_server_association_type_is_honoured(value, expected, tmp_path):
     src = NC / "input" / ARCH / "default" / f"{ARCH}.xlsx"
     if not src.exists():
         pytest.skip(f"no default workbook for {ARCH}")
-    dst = tmp_path / "nc"
-    shutil.copytree(NC, dst, ignore=_COPY_IGNORE)
+    dst = isolated_tree.context_tree(tmp_path)
+    isolated_tree.seed_site(dst, ARCH)
     xlsx = dst / "input" / ARCH / "default" / f"{ARCH}.xlsx"
 
     wb = openpyxl.load_workbook(xlsx)
@@ -129,8 +125,8 @@ def test_address_never_carries_the_type_through(tmp_path):
     src = NC / "input" / ARCH / "default" / f"{ARCH}.xlsx"
     if not src.exists():
         pytest.skip(f"no default workbook for {ARCH}")
-    dst = tmp_path / "nc"
-    shutil.copytree(NC, dst, ignore=_COPY_IGNORE)
+    dst = isolated_tree.context_tree(tmp_path)
+    isolated_tree.seed_site(dst, ARCH)
     xlsx = dst / "input" / ARCH / "default" / f"{ARCH}.xlsx"
     wb = openpyxl.load_workbook(xlsx)
     workbook_access.set_setting(wb, "ntp_servers",
@@ -151,8 +147,8 @@ def test_unknown_association_type_falls_back_to_server(tmp_path):
     src = NC / "input" / ARCH / "default" / f"{ARCH}.xlsx"
     if not src.exists():
         pytest.skip(f"no default workbook for {ARCH}")
-    dst = tmp_path / "nc"
-    shutil.copytree(NC, dst, ignore=_COPY_IGNORE)
+    dst = isolated_tree.context_tree(tmp_path)
+    isolated_tree.seed_site(dst, ARCH)
     xlsx = dst / "input" / ARCH / "default" / f"{ARCH}.xlsx"
     wb = openpyxl.load_workbook(xlsx)
     workbook_access.set_setting(wb, "ntp_servers",

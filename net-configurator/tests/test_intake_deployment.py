@@ -70,7 +70,8 @@ def test_duplicate_keys_raise():
 def test_section_banners_are_skipped_but_blank_valued_settings_survive():
     """The banner rule needs BOTH conditions; each alone loses real data.
 
-    `netq_ip` ships with an empty value in all 14 shipped workbooks, so
+    `netq_ip` has an empty value in legacy workbooks (every shipped one
+    carried it blank before ADR-0172), so
     skipping every value-less row would silently drop it -- and it is one of
     the settings the converter was already destroying before this branch.
     A setting legitimately named "Setting" must also survive (see the test

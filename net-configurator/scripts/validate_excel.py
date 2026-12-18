@@ -29,7 +29,9 @@ from openpyxl.utils import get_column_letter
 
 # Re-use the parser's canonical-role helpers so the validator and parser
 # share one source of truth for category resolution.
-from excel_parser import (CANONICAL_ROLES, canonical_category, oob_switch_svi_ips,
+from excel_parser import (OOB_TEMPLATE_VLAN, oob_access_vlan, gpu_routing_table_problems,
+                          vlan_common_key, CANONICAL_ROLES, _classify_node_profile, canonical_category, oob_switch_svi_ips,
+                          _VALID_AUTO_NEGOTIATE, _deploy_in_air, _parse_intake_nodes, _physical_host_macs,
                           collapsed_core_svi_ips,
                           _parse_cidr, plan_infra_addresses,
                           air_ext_storage_names, _build_wiremap_row_list,
@@ -39,15 +41,16 @@ from excel_parser import (CANONICAL_ROLES, canonical_category, oob_switch_svi_ip
                           gpu_index_errors, gpu_index_origin,
                           logical_gpu_plane, physical_gpu_plane,
                           _dataplane_host_ips, _svi_switch_ip, _svi_gateway_ip,
-                          _wm_cell)
+                          _wm_cell, oob_dhcp_client_count)
 import asn_allocation as asn_alloc
-from utils import (SWP_PORT_RE, classify_net_profile, classify_node,
+from utils import (SWP_PORT_RE, canonical_swp_port, classify_net_profile, classify_node,
                    is_bside_sentinel, loopbacks_sheet_name)
+from validate_host_bonds import validate_host_bonds_match_wire_map
 from oob_reserved import (OOB_SUBNET, DEFAULT_AIR_MGMT_SUBNET,
                           AIR_MGMT_RESERVED_OWNERS, GATEWAY_OCTET,
                           ZTP_SERVER_OCTET, find_oob_collisions, air_mgmt_intruders,
                           oob_reserved_for_mode)
-from infra_ip_allocation import InfraCapacityError, assert_inside
+from infra_ip_allocation import InfraCapacityError, assert_inside, pool_size
 from gpu_ip_allocation import (DUAL_PLANE_NICS_PER_NODE, GPU_HOST_START_OFFSET,
                                GpuCapacityError, GpuSubnetTooSmallError,
                                gpu_capacity, gpu_host_ips)
@@ -84,6 +87,7 @@ ROLE_ENFORCEMENT = {
     '2-8-5-400': 'strict',  # new arch (ERA-104), clean start
     '2-8-9-800': 'strict',
     '2-8-9-400-SP': 'strict',  # derived from 2-8-9-800 (clean start) → strict like its parent
+    '2-2-3-400': 'strict',  # new arch (ERA-212), clean start
 }
 
 # Function values that are arch-specific. A canonical role may still be
@@ -94,7 +98,8 @@ ROLE_ENFORCEMENT = {
 #
 # Format: {function: {set of archs where this role IS valid}}
 ARCH_RESTRICTED_FUNCTIONS = {
-    'core':             frozenset({'2-4-3-200', '2-4-5-800', '2-8-5-200', '2-8-5-400', '2-8-9-400'}),
+    'core':             frozenset({'2-4-3-200', '2-4-5-800', '2-8-5-200', '2-8-5-400', '2-8-9-400',
+                                   '2-2-1-NA', '2-4-1-NA', '2-8-1-NA', '2-2-3-400'}),
     'csl':              frozenset({'2-4-5-800', '2-8-5-200', '2-8-5-400', '2-8-9-400', '2-8-9-800', '2-8-9-400-SP'}),
     'cs':               frozenset({'2-4-5-800', '2-8-5-200', '2-8-5-400', '2-8-9-400', '2-8-9-800', '2-8-9-400-SP'}),
     'gsl':              frozenset({'2-8-9-800', '2-8-9-400-SP'}),  # bare form, legacy
@@ -163,6 +168,201 @@ def _add_intake_legacy_views(wb):
     origins = intake_to_legacy.Origins()
     intake_to_legacy.add_legacy_views(wb, version_images, air_subnet, origins)
     return origins
+
+
+# Adapter columns the guide documents as optional; a sheet without one reads
+# as all-blank, which is the column's documented default (e.g. ADR-0143: no
+# `Port Disabled` column = all `No`, as in nc-v8 workbooks).
+_OPTIONAL_INTAKE_HEADERS = {
+    "Wiremap": {"port side (a)", "cable split (a)", "port side (z)",
+                "cable split (z)", "port disabled"},
+    "Network Data": {"use", "dhcp relay client"},
+    "Switch Data": {"notes", "oob in"},
+    "Host Data": {"notes"},
+}
+
+
+# A word-order rename (`Disable Port`, `Disabled Ports`) has one word from
+# each set and no other words.
+_PORT_WORDS = {"port", "ports"}
+_DISABLED_WORDS = {"disable", "disabled"}
+
+
+def _renamed_port_disabled(ws, row, template):
+    """-> (header, cell) of a populated Wiremap column whose header looks like
+    a renamed `Port Disabled` and whose values are all Yes/No, else None.
+
+    The header, letters only, must be `disabled`, start with `portdisable`,
+    be `port`/`disable(d)` in either order (`Disabled Port`) or be a close
+    misspelling of `portdisabled`; `Disable LLDP` or `Disabled Reason` is
+    another column. An empty column is not one.
+    """
+    import difflib
+    import port_disabled
+    for c in range(1, ws.max_column + 1):
+        header = ws.cell(row, c).value
+        if header is None or ' '.join(str(header).split()).lower() in template:
+            continue
+        key = re.sub(r'[^a-z]', '', str(header).lower())
+        words = set(re.findall(r'[a-z]+', str(header).lower()))
+        if not (key == 'disabled' or key.startswith('portdisable')
+                or (words & _PORT_WORDS and words & _DISABLED_WORDS
+                    and words <= _PORT_WORDS | _DISABLED_WORDS)
+                or difflib.SequenceMatcher(
+                    None, key, 'portdisabled').ratio() >= 0.8):
+            continue
+        values = [ws.cell(r, c).value for r in range(row + 1, ws.max_row + 1)]
+        filled = [v for v in values if v is not None and str(v).strip()]
+        if filled and all(port_disabled.parse_value(v) is not None
+                          for v in filled):
+            return str(header), ws.cell(row, c).coordinate
+    return None
+
+
+def validate_intake_headers(wb, result):
+    """Every required intake column the legacy adapter reads must be present.
+
+    `intake_to_legacy` copies a column only when it finds the header, so a
+    renamed or deleted one silently blanks that data in every row. A missing
+    optional column (`_OPTIONAL_INTAKE_HEADERS`) is a warning instead, so a
+    workbook from before that column existed is still accepted -- except a
+    missing `Port Disabled` whose Yes/No values sit under a renamed header.
+    """
+    import intake_to_legacy as itl
+    wanted = {
+        "Wiremap": itl._WIRE_MAP_FROM_INTAKE.values(),
+        "Network Data": itl._VLAN_FROM_INTAKE.values(),
+        "Switch Data": [*itl._NODES_FROM_SWITCH_DATA.values(),
+                        *itl._LOOPBACK_FROM_SWITCH_DATA.values()],
+        "Host Data": itl._NODES_FROM_HOST_DATA.values(),
+    }
+    for sheet, names in wanted.items():
+        if sheet not in wb.sheetnames:
+            continue
+        ws = wb[sheet]
+        try:
+            row, cols = itl.header_row(ws), itl.column_map(ws)
+        except ValueError:
+            continue  # ambiguous header row: reported by the reader itself
+        for name in dict.fromkeys(n for n in names if n):
+            if name in cols:
+                continue
+            renamed = (sheet == "Wiremap" and name == "port disabled"
+                       and _renamed_port_disabled(ws, row, set(names)))
+            if renamed:
+                result.error(sheet,
+                             f"{sheet}: column '{renamed[0]}' ({renamed[1]}) "
+                             f"looks like a renamed 'Port Disabled' column: "
+                             f"it holds Yes/No values and no 'Port Disabled' "
+                             f"header exists, so its Yes ports would be "
+                             f"configured up. If this column is the Port "
+                             f"Disabled column, rename it to 'Port Disabled'; "
+                             f"otherwise rename this column.")
+            elif name in _OPTIONAL_INTAKE_HEADERS.get(sheet, ()):
+                result.warn(sheet,
+                            f"{sheet}: optional column '{name}' is not in "
+                            f"header row {row}, so every row reads it as "
+                            f"blank. If it was renamed, restore the "
+                            f"template header name.")
+            else:
+                result.error(sheet,
+                             f"{sheet}: required column '{name}' is missing "
+                             f"from header row {row} (renamed or deleted?). "
+                             f"Its values would be read as blank on every "
+                             f"row. Restore the template header name.")
+
+
+def validate_intake_wiremap_rows(wb, result):
+    """Wiremap rows that generate would silently drop are errors.
+
+    - A cell merged down several data rows in a column the adapter reads
+      keeps its value only in the top row; the other rows read blank and
+      their cables are skipped.
+    - A bare-number switch port (`49`) on a cabled row never matches the
+      `swpN` names the switch config is built from, so that port and its
+      peering vanish. Rows whose profile the parser reads as a number
+      (Air -) are exempt, and so are rows it skips (Unused, Disabled) unless
+      Display in Air is Yes, where the Air topology takes the port verbatim.
+    - A blank Network Profile on a cabled switch row leaves the port out
+      of the switch config.
+
+    - A merge within one row that covers a read column other than its
+      top-left cell blanks that column on a row with cable data.
+
+    A row is cabled when both ends have a name and port, neither is `NA`,
+    and neither name is a `SPARE` placeholder. Real external peers
+    (`cust-net-edge-NN`, `ext-*`) are cabled.
+    """
+    import intake_reader as ir
+    import intake_to_legacy as itl
+    import port_disabled
+    if 'Wiremap' not in wb.sheetnames or 'Switch Data' not in wb.sheetnames:
+        return
+    ws, sd = wb['Wiremap'], wb['Switch Data']
+    try:
+        hr, cols = ir.header_row(ws), ir.column_map(ws)
+        sd_cols = ir.column_map(sd)
+        sd_hr = ir.header_row(sd)
+    except ValueError:
+        return  # ambiguous header row: reported by the reader itself
+    read_cols = {cols[k] for k in itl._WIRE_MAP_FROM_INTAKE.values() if k in cols}
+    for rng in sorted(ws.merged_cells.ranges, key=lambda m: (m.min_row, m.min_col)):
+        if (rng.max_row > max(hr, rng.min_row)
+                and read_cols & set(range(rng.min_col, rng.max_col + 1))):
+            result.error("Wiremap",
+                         f"Wiremap!{rng.coord} is merged; only its first row "
+                         f"keeps the value, so the other rows' cables are "
+                         f"dropped. Unmerge it and repeat the value on every "
+                         f"row.")
+        elif rng.min_row == rng.max_row > hr:
+            r = rng.min_row
+            lost = sorted(read_cols & set(range(rng.min_col + 1, rng.max_col + 1)))
+            if lost and any(ws.cell(r, c).value not in (None, '') for c in read_cols):
+                names = ', '.join(f"'{ws.cell(hr, c).value}'" for c in lost)
+                result.error("Wiremap",
+                             f"Wiremap!{rng.coord} is merged across columns; "
+                             f"only its first cell keeps a value, so {names} "
+                             f"read blank on row {r} and that cable is dropped "
+                             f"or changed. Unmerge it and fill each cell.")
+    need = ('system name (a)', 'port (a)', 'system name (z)', 'port (z)')
+    if not all(k in cols for k in need) or 'name' not in sd_cols:
+        return  # without the endpoint columns no row can be checked
+    switches = {str(sd.cell(r, sd_cols['name']).value).strip()
+                for r in range(sd_hr + 1, sd.max_row + 1)
+                if sd.cell(r, sd_cols['name']).value}
+
+    def text(r, key):
+        v = ws.cell(r, cols[key]).value if key in cols else None
+        return '' if v is None else str(v).strip()
+
+    for r in range(hr + 1, ws.max_row + 1):
+        ends = [(side, text(r, f'system name ({side.lower()})'),
+                 text(r, f'port ({side.lower()})')) for side in ('A', 'Z')]
+        cabled = all(n and p and 'NA' not in (n.upper(), p.upper())
+                     and not re.match(r'spare\b', n, re.IGNORECASE)
+                     for _, n, p in ends)
+        if not cabled:
+            continue
+        prof = text(r, 'network profile').lower()
+        in_air = text(r, 'display in air').lower() == 'yes'
+        numeric_ok = prof.startswith('air -') or (not in_air and any(
+            k in prof for k in ('disabled', 'neighbor', 'unused', 'usused')))
+        for side, name, port in ends:
+            if (not numeric_ok and name in switches
+                    and re.fullmatch(r'\d+(\.0)?', port)):
+                num = port.split('.')[0]
+                result.error("Wiremap",
+                             f"Wiremap row {r}: Port ({side}) '{num}' on switch "
+                             f"{name} is a bare number; write it as 'swp{num}'. "
+                             f"Generate drops a port it cannot match.")
+        if (any(n in switches for _, n, _ in ends)
+                and not prof
+                and port_disabled.parse_value(text(r, 'port disabled')) is False):
+            (_, a, pa), (_, z, pz) = ends
+            result.error("Wiremap",
+                         f"Wiremap row {r}: Network Profile is blank on {a} {pa} -> "
+                         f"{z} {pz}; generate leaves that port unconfigured. "
+                         f"Set the profile, or 'Unused' for a spare cable.")
 
 
 _NETWORK_DATA_SECTIONS = ('vrfs', 'port profiles', 'dhcp relay')
@@ -255,11 +455,15 @@ OPTIONAL_SETTINGS_KEYS = [
     "ldap_organization",
     "timezone",
     "mh_mac",
+    # ADR-0125: global storage EVPN-MH toggle, Yes/No; missing or blank
+    # keeps legacy EVPN-MH.
+    "storage_multihoming_enabled",
     "anycast_mac",
     "ztp_server",
     "ntp_servers",
     "num_physical_ports",
     "status_page_enabled",
+    "inference_only_enabled",
     "air_mgmt_subnet",
     "gpu_vlan_mode",
     "oob_uplink_mode",
@@ -433,6 +637,9 @@ class ValidationResult:
         # operator confirms the override. Empty unless that warning fired.
         self.air_display_fix_rows = []
         self.origins = None
+        # The sheet each error was reported against, in `errors` order, so a
+        # later check can tell which sheets already failed without reading text.
+        self.error_sheets = []
 
     def at(self, legacy_sheet, row, col):
         """Reference to the cell a legacy-view cell was copied from."""
@@ -467,6 +674,7 @@ class ValidationResult:
         return label, msg
 
     def error(self, sheet, msg):
+        self.error_sheets.append(sheet)
         sheet, msg = self._locate(sheet, msg)
         self.errors.append(f"[{sheet}] {msg}")
 
@@ -643,6 +851,318 @@ def validate_switch_hardware_ports(wb, settings, nodes_function_map, result):
                     f"for profile '{profile}' role '{role}', but hardware allows "
                     f"{expected}."
                 )
+
+
+_PARSER_SPEED_RE = re.compile(r'^\d+(\.\d+)?[MGT]$')  # excel_parser's accepted Speed
+
+
+def _whole_port_profiles(wb):
+    """Port Profiles rows with Breakout == 1, as {name: (row, lanes, speed)},
+    and the set of every declared Port Profiles name.
+
+    Lanes/Speed are None when the cell is blank; non-numeric values are left
+    to validate_port_profiles.
+    """
+    if 'VLANs & Profiles' not in wb.sheetnames:
+        return {}, set()
+    ws = wb['VLANs & Profiles']
+    profiles, declared, col_map, in_section = {}, set(), None, False
+    for row in range(1, ws.max_row + 1):
+        val = _cell(ws, row, 1)
+        if val == 'Port Profiles':
+            in_section = True
+            continue
+        if not in_section:
+            continue
+        if not val or val == 'DHCP Relay':
+            break
+        if val == 'Profile':
+            col_map = {str(ws.cell(row, c).value).strip().lower(): c
+                       for c in range(1, ws.max_column + 1)
+                       if ws.cell(row, c).value}
+            continue
+        if col_map is None:
+            continue
+        declared.add(str(val))
+        values = {}
+        for label in ('breakout', 'lanes'):
+            v = _cell(ws, row, col_map.get(label))
+            if isinstance(v, (int, float)) and float(v).is_integer():
+                values[label] = int(v)
+            elif isinstance(v, str) and v.isdigit():
+                values[label] = int(v)
+        if values.get('breakout') != 1:
+            continue
+        speed = _cell(ws, row, col_map.get('speed'))
+        speed = str(speed).strip() if speed not in (None, '') else None
+        if speed and not _PARSER_SPEED_RE.match(speed):
+            speed = None  # the parser ignores it, so nothing is rendered
+        profiles[str(val)] = (row, values.get('lanes'), speed)
+    return profiles, declared
+
+
+def _serving_switch_model(function, port):
+    """Hardware model whose breakout table governs `port` on a `function` switch.
+
+    None where no table applies: SN2201 copper ports have no breakout modes,
+    and edge / air-oob devices are not rendered by this tool.
+    """
+    parsed = _parse_swp_port(port)
+    if parsed is None or function not in _SWITCH_CATEGORIES \
+            or function in ('edge', 'air-oob'):
+        return None
+    if function == 'oob-switch':
+        return 'SN2201' if 49 <= parsed[0] <= 52 else None
+    return 'SN5600'
+
+
+_PD_UNMANAGED = ('edge', 'air-oob', 'ext-storage', 'external-conn',
+                 'external-dhcp', 'utility', 'oob-server', 'dhcp')
+
+
+def validate_port_disabled(wb, settings, nodes_function_map, result):
+    """Wiremap `Port Disabled` column (ADR-0143).
+
+    Reads every Wiremap row itself -- A-only and Z-only rows included -- so
+    the spacer and no-peer skips of the other Wiremap checks do not apply.
+    """
+    import port_disabled as pd
+    from utils import is_switch
+
+    rows = pd.wiremap_entries(wb, every_row=True)
+
+    def _cat(name):
+        return _endpoint_category(name, None, nodes_function_map)
+
+    def _switch(name, port):
+        cat = _cat(name)
+        if cat:
+            return is_switch(cat) and cat not in _PD_UNMANAGED
+        return str(port).lower().startswith('swp')
+
+    # 8x breakout on an odd swpN consumes swpN+1. 8x is either the row's
+    # Port Profile breakout or a sub-port s4-s7 in use.
+    breakout = {}
+    if 'VLANs & Profiles' in wb.sheetnames:
+        ws = wb['VLANs & Profiles']
+        hdr = next((r for r in range(1, min(ws.max_row, 60) + 1)
+                    if str(ws.cell(r, 1).value or '').strip() == 'Profile'), None)
+        if hdr:
+            heads = {str(ws.cell(hdr, c).value or '').strip().lower(): c
+                     for c in range(1, ws.max_column + 1)}
+            bcol = heads.get('breakout')
+            for r in range(hdr + 1, ws.max_row + 1):
+                pname = ws.cell(r, 1).value
+                if not pname:
+                    break
+                if bcol:
+                    breakout[str(pname).strip().lower()] = str(ws.cell(r, bcol).value or '').strip()
+    consumed = set()
+    for row in rows:
+        is_8x = breakout.get(str(row['profile']).strip().lower()) == '8'
+        for _side, name, port in row['endpoints']:
+            parsed = _parse_swp_port(port) if _switch(name, port) else None
+            if parsed and parsed[0] % 2 and (
+                    is_8x or (parsed[1] is not None and parsed[1] >= 4)):
+                consumed.add((name, parsed[0] + 1))
+
+    seen = {}
+    for row in rows:
+        r = row['row']
+        where = f"Wiremap row {r}"
+        if row['value'] is None:
+            result.error('Wiremap', f"{where}: Port Disabled is '{row['raw']}'. "
+                                    "Enter Yes or No (blank = No).")
+            continue
+        if pd.has_legacy_marker(row['profile']):
+            result.warn('Wiremap', f"{where}: Network Profile '{row['profile']}' "
+                           "disables the port the old way (ADR-0143). It still works in "
+                           "nc-v9 and is rejected in nc-v10: set the profile the port is "
+                           "for and Port Disabled = Yes.")
+        if row['value'] and not row['endpoints']:
+            result.error('Wiremap', f"{where}: Port Disabled is Yes but neither endpoint "
+                                    "has a System Name and Port, so nothing would be "
+                                    "disabled.")
+            continue
+        for _side, name, port in row['endpoints']:
+            key = (name, port)
+            if key in seen and seen[key][1] != row['value']:
+                first_r, first_v = seen[key]
+                yes_r, no_r = (first_r, r) if first_v else (r, first_r)
+                result.error('Wiremap', f"{where}: {name} {port} has Port Disabled Yes "
+                                        f"in row {yes_r} and No in row {no_r}. Use one "
+                                        "value for the port.")
+            seen.setdefault(key, (r, row['value']))
+            if not row['value']:
+                continue
+            if _switch(name, port):
+                parsed = _parse_swp_port(port)
+                top = 52 if _cat(name) == 'oob-switch' else 64
+                if parsed is None or not 1 <= parsed[0] <= top or (
+                        parsed[1] is not None and parsed[1] > 7):
+                    result.error('Wiremap', f"{where}: Port Disabled on {name} {port}: "
+                                            f"{name} has no such port (swp1-swp{top}, "
+                                            "sub-ports s0-s7).")
+                elif (name, parsed[0]) in consumed:
+                    result.error('Wiremap', f"{where}: {name} {port} is consumed by the "
+                                            f"8x breakout on swp{parsed[0] - 1} and does "
+                                            "not exist; it is already disabled. Remove "
+                                            "Port Disabled or the row.")
+                continue
+            # Release owner, 2026-11-16: nc-v9 disables only switch ports; a
+            # host or other non-switch endpoint keeps its configuration.
+            peers = [(n, p) for _s, n, p in row['endpoints'] if _switch(n, p)]
+            if peers:
+                ends = ", ".join(f"{n} {p}" for n, p in peers)
+                result.warn('Wiremap', f"{where}: {name} {port} stays configured: "
+                                       f"Port Disabled shuts down only the switch port "
+                                       f"({ends}). Connectivity returns if that switch "
+                                       "port is re-enabled.")
+            else:
+                result.warn('Wiremap', f"{where}: {name} {port} gets no generated "
+                                          "config, so Port Disabled cannot disable it. "
+                                          "Disable it on the device itself.")
+
+    # Deployment.disabled_ports: deprecated, keeps its nc-v9 effect.
+    raw = str((settings or {}).get('disabled_ports') or '').strip()
+    if not raw:
+        return
+    # TODO(nc-v10, ADR-0143 D7): make a set value an error with this guidance.
+    result.warn('Settings', "disabled_ports is deprecated (ADR-0143). A set value is "
+                               "rejected in nc-v10. It sets interfaces_disabled in "
+                               "group_vars core.yml, csl.yml and cl.yml, and in the "
+                               "host_vars of a core/csl/cl switch only when the Wiremap "
+                               "gives it no direct interfaces; every other switch's "
+                               "host_vars override it. Set Port Disabled = Yes on the "
+                               "Wiremap rows instead.")
+    # E6 includes Yes rows: they keep their profile config, which names the
+    # port that the field's `link breakout disabled` removes.
+    ports = {int(p) for p in re.findall(r'\d+', raw)}
+    for row in rows:
+        for _side, name, port in row['endpoints']:
+            parsed = _parse_swp_port(port)
+            if parsed and parsed[0] in ports and _cat(name) in _CONVERGED_LEAF_CATEGORIES:
+                result.error('Settings', f"disabled_ports lists port {parsed[0]}, but "
+                                         f"Wiremap row {row['row']} cables {name} {port}. "
+                                         "Remove the port from disabled_ports. To keep "
+                                         "the port down, set Port Disabled = Yes on the "
+                                         "Wiremap row instead.")
+
+
+def validate_whole_port_profile_modes(wb, nodes_function_map, result):
+    """A Breakout == 1 profile must match a supported whole-port profile.
+
+    _WHOLE_PORT_MODES lists the (Lanes, Speed) pairs per serving model; the
+    error lists them (WHOLE_PORT_SUPPORTED_LINE) and nothing else. Blank
+    Lanes/Speed are not compared, nor is a Speed the parser ignores (e.g.
+    lowercase '800g'). Per-rail GPU references are checked as the GPU profile
+    (_effective_port_profile), as the parser renders them.
+
+    A Breakout 1 GPU profile is refused whatever its Lanes/Speed
+    (GPU_WHOLE_PORT_UNSUPPORTED_LINE): no architecture's GPU NIC uses a
+    whole port, and the per-switch GPU rails do not render one.
+    """
+    profiles, declared = _whole_port_profiles(wb)
+    if not profiles or 'Wire Map' not in wb.sheetnames:
+        return
+    ws = wb['Wire Map']
+    try:
+        col_map = build_wiremap_column_map(ws, sheet_kind='wiremap')
+    except ValueError:
+        return
+    ends = (('system_name', 'system_role', 'nic_port'),
+            ('switch_name', 'switch_role', 'switch_port'))
+    if col_map.get('network_profile') is None or any(
+            col_map.get(n) is None or col_map.get(p) is None for n, _r, p in ends):
+        return
+
+    hits = {}  # (profile, model) -> [first cell ref, port count]
+    for row in range(2, ws.max_row + 1):
+        profile = _effective_port_profile(
+            _cell(ws, row, col_map['network_profile']), declared)
+        if profile not in profiles:
+            continue
+        for name_key, role_key, port_key in ends:
+            name = _cell(ws, row, col_map[name_key])
+            port = _cell(ws, row, col_map[port_key])
+            function = _endpoint_category(name, _cell(ws, row, col_map.get(role_key)),
+                                          nodes_function_map)
+            model = _serving_switch_model(function, port)
+            if model is None:
+                continue
+            hit = hits.setdefault((profile, model),
+                                  [f"{result.at('Wire Map', row, col_map[port_key])} "
+                                   f"({name} {port})", 0])
+            hit[1] += 1
+
+    for (profile, model), (first, count) in hits.items():
+        prof_row, lanes, speed = profiles[profile]
+        if profile == _GPU_PROFILE_NAME:
+            result.error("VLANs & Profiles",
+                         f"Port Profiles row {prof_row} ('{profile}'): Breakout 1 "
+                         f"profile cabled to {model} ({count} port(s) of this "
+                         f"profile, first: {first}).\n  "
+                         f"{GPU_WHOLE_PORT_UNSUPPORTED_LINE}")
+            continue
+        rows = _WHOLE_PORT_MODES[model]
+        if any((lanes is None or lanes == r_lanes) and (speed is None or speed == r_speed)
+               for r_lanes, r_speed in rows):
+            continue
+        result.error("VLANs & Profiles",
+                     f"Port Profiles row {prof_row} ('{profile}'): Breakout 1 "
+                     f"profile cabled to {model} ({count} port(s) of this "
+                     f"profile, first: {first}).\n  {WHOLE_PORT_SUPPORTED_LINE}")
+
+
+_HOST_PROFILE_KINDS = ('cpu', 'gpu', 'support', 'storage')
+
+
+def validate_wiremap_endpoint_roles(wb, result, sheet_name="Wiremap"):
+    """Reject Wiremap links whose endpoints cannot be told apart (ERA-209, ADR-0148).
+
+    Endpoints are identified by Switch Data `Name` / Host Data `System Name`
+    membership, so a host-to-switch link may be authored with either one on
+    side A. Rejected: both endpoints hosts; both switches on a host profile;
+    a switch-style (`swpN`) port on the host endpoint.
+    """
+    from intake_to_legacy import _endpoint_names
+    from utils import SWP_HOST_PORT_RE
+    from intake_reader import column_map as intake_column_map, header_row as intake_header_row
+    if sheet_name not in wb.sheetnames:
+        return
+    ws = wb[sheet_name]
+    switches, hosts = _endpoint_names(wb)
+    cols = intake_column_map(ws)
+    keys = ('system name (a)', 'port (a)', 'system name (z)', 'port (z)', 'network profile')
+    if any(k not in cols for k in keys):
+        return
+    for row in range(intake_header_row(ws) + 1, ws.max_row + 1):
+        a, pa, z, pz, prof = (str(ws.cell(row, cols[k]).value or '').strip() for k in keys)
+        if not a or not z or is_bside_sentinel(z):
+            continue
+        if a in hosts and z in hosts:
+            result.error(sheet_name,
+                         f"Row {row}: both endpoints are hosts in Host Data ({a}, {z}). "
+                         f"A Wiremap link joins a host to a switch, or two switches. "
+                         f"Fix the System Name on one side.")
+        elif (a in switches and z in switches
+              and classify_net_profile(prof) in _HOST_PROFILE_KINDS):
+            result.error(sheet_name,
+                         f"Row {row}: profile '{prof}' connects a host, but both endpoints "
+                         f"are switches in Switch Data ({a}, {z}). Fix the System Name "
+                         f"or the Network Profile.")
+        for host, port, peer in ((a, pa, z), (z, pz, a)):
+            if (host in hosts and peer in switches and SWP_HOST_PORT_RE.match(port)
+                    and classify_net_profile(prof) in _HOST_PROFILE_KINDS):
+                result.error(sheet_name,
+                             f"Row {row}: host {host}'s port is '{port}', a switch-style "
+                             f"name. Give the host's NIC label or ethN.")
+        if (a not in switches and a not in hosts and z in switches
+                and not is_bside_sentinel(a)):
+            result.warn(sheet_name,
+                        f"Row {row}: System Name (A) '{a}' is not listed in the Switch "
+                        f"Data / Host Data. Switch configs will still cable the port to "
+                        f"this name.")
 
 
 def _is_valid_ip(ip_str):
@@ -847,8 +1367,8 @@ def validate_settings(ws, result):
 
     # R3-5: if ldap_enabled, require populated ldap fields. Operators
     # have shipped configs with ldap_enabled=Yes but blank ldap_servers /
-    # base_dn / root_dn — switch boots LDAP-broken and template emits
-    # MISSING_X_SET_IN_EXCEL literals into NVUE config.
+    # base_dn / root_dn — the switch template emits MISSING_X_SET_IN_EXCEL
+    # literals for servers/base_dn, and the LDAP server role needs root_dn.
     ldap_enabled = str(settings.get('ldap_enabled', '') or '').strip().lower()
     if ldap_enabled in ('yes', 'true', '1'):
         for required in ('ldap_servers', 'ldap_base_dn', 'ldap_root_dn'):
@@ -915,7 +1435,8 @@ def validate_settings(ws, result):
     # some keys honor them, others silently drop. Warn so operators
     # standardize on Yes/No strings.
     _BOOL_KEYS = ('deploy_in_air', 'ldap_enabled', 'ztp_enabled',
-                   'status_page_enabled', 'telemetry_enabled')
+                   'status_page_enabled', 'telemetry_enabled',
+                   'storage_multihoming_enabled')
     _BOOL_OK = {'yes', 'no', 'true', 'false', '1', '0'}
     for k in _BOOL_KEYS:
         v = settings.get(k)
@@ -928,6 +1449,13 @@ def validate_settings(ws, result):
                         f"True/False vs 'Yes'/'No'. Use 'Yes' or 'No' for "
                         f"consistency.")
             continue
+        if k == 'storage_multihoming_enabled' and isinstance(v, (int, float)):
+            # ADR-0125: a numeric cell reads like its text, 0/0.0 No, 1/1.0 Yes.
+            if v not in (0, 1):
+                result.error("Settings",
+                             f"'{k}' must be Yes/No (or a number 0/1), "
+                             f"got {v!r}.")
+            continue
         if str(v).strip().lower() not in _BOOL_OK:
             result.error("Settings",
                          f"'{k}' must be Yes/No (or yes/no/true/false), "
@@ -937,33 +1465,36 @@ def validate_settings(ws, result):
     # `tiers='1'` (text-formatted cell) propagates as a string into
     # group_vars/all/main.yml; downstream Jinja `{% if tiers > 1 %}`
     # compares string-vs-int and is silently wrong.
+    inference_arch = str(settings.get("architecture") or "").strip().endswith("-NA")
     for k in ('tiers', 'ns_tiers', 'ew_tiers',
               'num_physical_ports', 'gpu_planes'):
         v = settings.get(k)
         if v is None or v == '':
             continue
+        minimum = 0 if k == "ew_tiers" and inference_arch else 1
+        requirement = "non-negative" if minimum == 0 else "positive"
         # bool is a subclass of int — exclude.
         if isinstance(v, bool):
             result.error("Settings",
-                         f"'{k}' must be a positive integer, got {v!r} "
+                         f"'{k}' must be a {requirement} integer, got {v!r} "
                          f"(Yes/No is for boolean keys; this key takes a number).")
             continue
         if isinstance(v, int):
-            if v <= 0:
-                result.error("Settings", f"'{k}' must be positive, got {v}.")
+            if v < minimum:
+                result.error("Settings", f"'{k}' must be {requirement}, got {v}.")
             continue
         # float ok if it's whole-number-valued
         if isinstance(v, float):
-            if v <= 0 or v != int(v):
+            if v < minimum or v != int(v):
                 result.error("Settings",
-                             f"'{k}' must be a positive integer, got {v} "
+                             f"'{k}' must be a {requirement} integer, got {v} "
                              f"(non-integer float).")
             continue
         # str — operator typed text into a numeric cell
         try:
             iv = int(str(v).strip())
-            if iv <= 0:
-                result.error("Settings", f"'{k}' must be positive, got {iv}.")
+            if iv < minimum:
+                result.error("Settings", f"'{k}' must be {requirement}, got {iv}.")
             else:
                 result.warn("Settings",
                             f"'{k}' is text-formatted ('{v}'); change the cell "
@@ -971,7 +1502,7 @@ def validate_settings(ws, result):
                             f"don't silently compare string-vs-int.")
         except (TypeError, ValueError):
             result.error("Settings",
-                         f"'{k}' must be a positive integer, got {v!r}.")
+                         f"'{k}' must be a {requirement} integer, got {v!r}.")
 
     # R4-06: warn on documented-but-not-implemented Settings keys.
     for dead_key, why in DEAD_SETTINGS_KEYS.items():
@@ -1096,6 +1627,7 @@ def validate_nodes(ws, result, settings=None):
     prefix_col = col_map.get('Prefix', NODE_COL_PREFIX)
     gateway_col = col_map.get('Gateway', NODE_COL_GATEWAY)
     oob_vlan_col = col_map.get('OOB VLAN')  # optional; not all sheets have it
+    oob_svi_col = col_map.get('OOB in')  # intake-only explicit OOB SVI
     enabled_col = col_map.get('Enabled')  # optional, not all sheets have it
     type_col = col_map.get('Type')        # optional, new in 2026-05-28
     # Notes column ('Notes') is purely informational, no validator rules.
@@ -1348,7 +1880,7 @@ def validate_nodes(ws, result, settings=None):
                      'ip_col': ip_col, 'ip': None, 'prefix': None, 'gateway': None,
                      'enabled': is_enabled,
                      'is_air_documentary': is_air_documentary,
-                     'oob_vlan': ''}
+                     'oob_vlan': '', 'oob_svi': None}
 
         # OOB VLAN — mirrors excel_parser.py's parse_nodes: normalise to a
         # bare id string ('201'), tolerating floats from Excel (201.0).
@@ -1361,6 +1893,18 @@ def validate_nodes(ws, result, settings=None):
                 node_data['oob_vlan'] = str(int(oob_vlan_raw))
             else:
                 node_data['oob_vlan'] = str(oob_vlan_raw).strip()
+
+        oob_svi = _cell(ws, row, oob_svi_col)
+        if oob_svi is not None and str(oob_svi).strip():
+            oob_svi = str(oob_svi).strip()
+            if canonical_category(func_str, name_str) != 'oob-switch':
+                result.warn(
+                    "Nodes",
+                    f"{result.at('Nodes', row, oob_svi_col)}: OOB in is only "
+                    f"used on oob-switch rows; ignored.")
+            else:
+                node_data['oob_svi'] = oob_svi
+                node_data['oob_svi_ref'] = result.at('Nodes', row, oob_svi_col)
 
         # Mgmt IP — optional for switches in Air deployments (auto-assigned).
         # Also optional for ext-storage (customer-side simulated aggregate;
@@ -1643,10 +2187,19 @@ def validate_vlans(ws, result):
         # Gateway within VLAN subnet
         if vlan_data['network'] and vlan_data['gateway']:
             gw_addr = ipaddress.IPv4Address(vlan_data['gateway'])
+            net = vlan_data['network']
             if gw_addr not in vlan_data['network']:
                 result.error("VLANs & Profiles",
                              f"Row {row} (VLAN {vlan_id}): Gateway {vlan_data['gateway']} "
                              f"is outside VLAN subnet {vlan_data['network']}")
+            elif net.prefixlen <= 30 and gw_addr in (net.network_address,
+                                                     net.broadcast_address):
+                which = "network" if gw_addr == net.network_address else "broadcast"
+                result.error("VLANs & Profiles",
+                             f"Row {row} (VLAN {vlan_id}): Gateway {gw_addr} is the "
+                             f"{which} address of {net}; generate would make it the "
+                             f"VRR anycast gateway. Use a host address such as "
+                             f"{net.network_address + 1}.")
 
         parsed_vlans.append(vlan_data)
 
@@ -2679,6 +3232,22 @@ def loopbacks_asn_populated(wb):
                for r in range(hr + 1, ws.max_row + 1))
 
 
+def _switch_roles_by_function(parsed_nodes):
+    """hostname -> canonical role from each node's Function cell.
+
+    Function is authoritative (issue #112, ADR-0057); a node with a blank
+    Function is left out so callers fall back to its hostname.
+    """
+    roles = {}
+    for n in (parsed_nodes or []):
+        name, func = n.get('name'), str(n.get('function') or '').strip()
+        if name and func:
+            role = canonical_category(func, name)
+            if role in CANONICAL_ROLES:
+                roles[name] = role
+    return roles
+
+
 def validate_loopbacks(ws, parsed_nodes, parsed_vlans, settings, result):
     """Validate the optional Loopbacks sheet — per-switch / per-VRF overrides.
 
@@ -2965,10 +3534,19 @@ def validate_loopbacks(ws, parsed_nodes, parsed_vlans, settings, result):
     # warning — a plane switch in another plane's block still gets one.
     _DUAL_PLANE_RE = re.compile(r'^(gsl-plane[12]|csl)-', re.IGNORECASE)
 
+    _lb_roles = _switch_roles_by_function(parsed_nodes)
+    _ROLE_PLANE_RE = re.compile(r'^(gl|gsl|gs)-plane(\d+)$')
+
     def _expected_outside(sw, sub24):
-        if _DUAL_PLANE_RE.match(sw):
+        role = _lb_roles.get(sw)
+        if role is None:  # blank Function: legacy hostname fallback
+            if _DUAL_PLANE_RE.match(sw):
+                return True
+            m = _PLANE_SWITCH_RE.match(sw)
+            return bool(m) and sub24 == f"10.{int(m.group(2))}.1.0/24"
+        if role == 'csl' or role.startswith('gsl-plane'):
             return True
-        m = _PLANE_SWITCH_RE.match(sw)
+        m = _ROLE_PLANE_RE.match(role)
         return bool(m) and sub24 == f"10.{int(m.group(2))}.1.0/24"
 
     for sub24, entries in lb_outside.items():
@@ -2998,12 +3576,14 @@ def validate_loopbacks(ws, parsed_nodes, parsed_vlans, settings, result):
     # (remote-as internal ⟹ equal, external ⟹ differ), so overrides must keep
     # shared groups uniform (equal-within) and every group distinct
     # (distinct-across). Only runs when the optional ASN column is populated.
-    if col_asn is not None and sw_asn:
-        ns_tiers = int((settings or {}).get('ns_tiers',
-                                            (settings or {}).get('tiers', 1)) or 1)
+    ns_raw = (settings or {}).get('ns_tiers', (settings or {}).get('tiers', 1)) or 1
+    if col_asn is not None and sw_asn and _is_whole_number(ns_raw):
+        ns_tiers = int(ns_raw)
         all_switch_names = [n.get('name') for n in (parsed_nodes or []) if n.get('name')]
+        switch_roles = _switch_roles_by_function(parsed_nodes)
         claimed = {}  # asn_value -> the group (list of names) that first claimed it
-        for grp in asn_alloc.partition_asn_groups(all_switch_names, ns_tiers):
+        for grp in asn_alloc.partition_asn_groups(all_switch_names, ns_tiers,
+                                                  roles=switch_roles):
             explicit = {name: sw_asn[name] for name in grp if name in sw_asn}
             if not explicit:
                 continue
@@ -3031,6 +3611,19 @@ def validate_loopbacks(ws, parsed_nodes, parsed_vlans, settings, result):
                 claimed[grp_asn] = grp
 
 
+def _is_whole_number(value):
+    """True for an int, a whole-valued float, or text that int() accepts."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value == int(value)
+    try:
+        int(str(value).strip())
+    except ValueError:
+        return False
+    return True
+
+
 def validate_tiers_consistency(settings, roles_present):
     """ns_tiers/ew_tiers must match the spine roles actually declared.
 
@@ -3040,7 +3633,8 @@ def validate_tiers_consistency(settings, roles_present):
     """
     errs = []
     ns = int(settings.get("ns_tiers", settings.get("tiers", 1)) or 1)
-    ew = int(settings.get("ew_tiers", settings.get("tiers", 1)) or 1)
+    declared_ew = settings.get("ew_tiers", settings.get("tiers", 1))
+    ew = int(declared_ew) if declared_ew not in (None, "") else 1
     has_cs = "cs" in roles_present
     has_gs = bool({"gs-plane1", "gs-plane2"} & set(roles_present))
     if ns == 2 and not has_cs:
@@ -3449,11 +4043,30 @@ _GPU_PLANE_PROFILE_RE = re.compile(
 _AIR_PREFIX_RE = re.compile(r'^air\s*-\s*\S', re.IGNORECASE)
 
 # Per-rail GPU Wire Map profiles, e.g. "GPU Rail 3 Plane 1" / "GPU Rail 3".
-# These resolve to a VLAN row rather than a Port Profiles row, so anything that
-# needs their electrical shape has to fall back to the GPU port profile.
+# These resolve to a VLAN row, and excel_parser renders their ports with the GPU
+# port profile, so anything that needs their electrical shape has to use that.
+# Separators match excel_parser's rail regexes and the profile-name check.
 _GPU_RAIL_PROFILE_RE = re.compile(
-    r'^gpu\s*rail\s*\d+(?:\s*plane\s*\d+)?$', re.IGNORECASE)
+    r'^gpu[\s_-]*rail[\s_-]*\d+(?:[\s_-]*plane[\s_-]*\d+)?$', re.IGNORECASE)
 _GPU_PROFILE_NAME = 'GPU Network'
+
+
+def _effective_port_profile(prof, declared):
+    """The Port Profiles row whose Breakout/Lanes/Speed a Wire Map
+    Network Profile is rendered with.
+
+    excel_parser renders per-rail GPU ports ("GPU Rail 1", "GPU Rail 1
+    Plane 1") with the GPU Network profile's geometry and ignores a Port
+    Profiles row of the rail's own name, so a rail resolves to
+    _GPU_PROFILE_NAME whenever that is declared (and, when it is not, only if
+    the rail has no row of its own). Without this the largest port population
+    in the fabric goes unchecked, silently. Anything else is unchanged.
+    """
+    if isinstance(prof, str) and _GPU_RAIL_PROFILE_RE.match(prof) \
+            and (_GPU_PROFILE_NAME in declared or prof not in declared):
+        return _GPU_PROFILE_NAME
+    return prof
+
 
 # Known disable markers that the topology generator + parser actually
 # recognize. Substring matching on 'disabled' is too loose — it accepts
@@ -3485,9 +4098,31 @@ _VALID_PORT_MODES = {'access', 'trunk', 'hybrid', 'l2', 'l3'}
 # live operator-reachable path, so it needs a gate here.
 #
 # All three pairs multiply to 8, which is the lane budget of one SN5600/SN5610
-# cage. breakout == 1 means "use the whole port", needs no breakout line, and
-# is therefore always fine (the SN2201 oob_uplink profile is 1x100G).
+# cage. breakout == 1 means "use the whole port" and needs no breakout line, so
+# it is not gated here; validate_whole_port_profile_modes limits it to the
+# supported whole-port profiles.
 _RENDERABLE_BREAKOUT_LANES = {(2, 4), (4, 2), (8, 1)}
+
+# Supported whole-port (Breakout 1) profiles, as (lanes, speed), per serving
+# model. A whole port gets no breakout or lanes-per-port line, so it runs on all
+# of its lanes; Speed is emitted as `link speed` on swpN (ADR-0133). Tested
+# against data-models/models/switches/*.yaml; kept here because data-models
+# does not ship in the public tree. WHOLE_PORT_SUPPORTED_LINE is the error text
+# and must list exactly these.
+WHOLE_PORT_SUPPORTED_LINE = ("* Supported whole-port profiles: fabric ports - "
+                             "400G or 800G with 8 lanes; SN2201 uplinks - 100G "
+                             "with 4 lanes.")
+# The GPU profile is never whole-port in the current design: every architecture's
+# GPU NIC is broken out (data-models/models/*.yaml, GPU Network nic_models).
+# Worded as a design fact, not a hardware limit.
+GPU_WHOLE_PORT_UNSUPPORTED_LINE = (
+    "* A whole-port (Breakout 1) GPU Network profile is not supported by the "
+    "current ERA design. Use the Breakout, Lanes and Speed of the "
+    "architecture's GPU NIC (for example 400G, Breakout 2, Lanes 4).")
+_WHOLE_PORT_MODES = {
+    'SN5600': frozenset({(8, '800G'), (8, '400G')}),  # front panel swp1-64
+    'SN2201': frozenset({(4, '100G')}),  # QSFP28 uplinks swp49-52, 1x100G
+}
 
 
 # Port Profiles columns whose value is rendered UNQUOTED into a root-executed
@@ -3646,6 +4281,77 @@ _PROFILE_VLAN_TITLES = {
 }
 
 
+def validate_trunk_untagged_vlan(ws, result):
+    """ERA-210 / ADR-0154: a profile's untagged VLAN is one whole number.
+
+    Native/Access VLAN and Untagged VLAN each hold one VLAN written as digits
+    (an integral numeric cell is fine; the text '300.0' is not). A bridged
+    profile with Allowed VLANs is a trunk and needs one of the two, or its VLAN
+    list would be rendered as `access <list>`. An L3 port is unbridged and
+    ignores these fields (`validate_port_profiles` warns).
+    """
+    in_section, col_map = False, {}
+    for row in range(1, ws.max_row + 1):
+        val = ws.cell(row=row, column=1).value
+        if isinstance(val, str) and val.strip() == 'Port Profiles':
+            in_section = True
+            continue
+        if not in_section:
+            continue
+        if not val or str(val).strip() == 'DHCP Relay':
+            break
+        name = str(val).strip()
+        if name == 'Profile':
+            col_map = {str(h).strip().lower(): c
+                       for c in range(1, ws.max_column + 1)
+                       if (h := ws.cell(row=row, column=c).value)}
+            continue
+        if not col_map:
+            continue
+        mode = str(ws.cell(row=row, column=col_map.get('port mode', 2)).value or '')
+        if mode.strip().lower() not in _VALID_PORT_MODES - {'l3'}:
+            continue  # not a profile row, or an unbridged L3 port
+        present = {}
+        for label in ('native/access vlan', 'untagged vlan'):
+            col = col_map.get(label)
+            cv = ws.cell(row=row, column=col).value if col else None
+            if cv is None or (isinstance(cv, str) and not cv.strip()):
+                continue
+            present[label] = cv
+            if not isinstance(cv, str) or cv.strip().isdigit():
+                continue
+            # validate_port_profiles reports a list, a non-number and an
+            # out-of-range id; it accepts the rest ('300.0', '300,', '+300',
+            # ','), which the parser refuses.
+            tokens = [t.strip() for t in cv.split(',') if t.strip()]
+            if len(tokens) > 1:
+                continue
+            fix = 'Enter one VLAN number as digits, e.g. 300.'
+            if tokens:
+                try:
+                    whole = float(tokens[0])
+                except ValueError:
+                    continue
+                if not whole.is_integer() or not 1 <= whole <= 4094:
+                    continue
+                fix = f"Enter {int(whole)}."
+            result.error("VLANs & Profiles",
+                         f"{result.at('VLANs & Profiles', row, col)}: "
+                         f"{_PROFILE_VLAN_TITLES[label]} {cv!r} of profile "
+                         f"'{name}' is not a whole VLAN number. {fix}")
+        acol = col_map.get('allowed vlans')
+        allowed = ws.cell(row=row, column=acol).value if acol else None
+        if str(allowed or '').strip() and not present:
+            ncol = col_map.get('native/access vlan', 3)
+            result.error("VLANs & Profiles",
+                         f"{result.at('VLANs & Profiles', row, ncol)}: "
+                         f"profile '{name}' lists Allowed VLANs "
+                         f"'{str(allowed).strip()}' but has no Native/Access "
+                         f"VLAN and no Untagged VLAN. Enter the trunk's "
+                         f"untagged VLAN in Native/Access VLAN, or in "
+                         f"Untagged VLAN.")
+
+
 def validate_port_profiles(ws, result):
     """Validate the Port Profiles section of VLANs & Profiles.
 
@@ -3699,6 +4405,18 @@ def validate_port_profiles(ws, result):
                          f"'{mode_raw}' is not recognized. Allowed: "
                          f"{', '.join(sorted(_VALID_PORT_MODES))}.")
             continue
+        # The parser maps these four to NVUE `enabled`/`disabled` and drops
+        # anything else, so refuse anything else here rather than lose it.
+        an_col = col_map.get('auto-negotiate')
+        an = ws.cell(row=row, column=an_col).value if an_col else None
+        if an not in (None, '') and str(an).strip() \
+                and str(an).strip().lower() not in _VALID_AUTO_NEGOTIATE:
+            result.error("VLANs & Profiles",
+                         f"{result.at('VLANs & Profiles', row, an_col)}: "
+                         f"Auto-Negotiate {an!r} of profile '{name}' is not "
+                         f"recognized. Allowed: on, off, enabled, disabled "
+                         f"(on = enabled, off = disabled), or blank to leave "
+                         f"the switch default.")
         # Catch the Excel-autocast-ate-the-commas footgun. Operator types
         # '400,500' into the Allowed VLANs cell; Excel decides it's a number
         # and stores it as 400500. Parser then emits `vlan 400500`, NVUE
@@ -3937,12 +4655,12 @@ def validate_gpu_vlan_mode_consistency(settings, parsed_vlans, result):
     elif mode == 'single':
         if rail_rows or rail_plane_rows:
             count = len(rail_rows) + len(rail_plane_rows)
-            result.warn("Settings",
-                        f"gpu_vlan_mode = 'single' but {count} gpu_rail* "
-                        f"VLAN row(s) are defined — they will be ignored "
-                        f"by the parser. Set gpu_vlan_mode = 'per_rail' "
-                        f"(or 'per_rail_per_plane') to use them, or "
-                        f"delete the unused rows.")
+            result.error("Settings",
+                         f"gpu_vlan_mode = 'single' but {count} gpu_rail* "
+                         f"VLAN row(s) are defined — the parser would ignore "
+                         f"them. Set gpu_vlan_mode = 'per_rail' "
+                         f"(or 'per_rail_per_plane') to use them, or "
+                         f"delete the unused rows (ADR-0184).")
 
 
 def validate_8x_breakout_odd_ports(ws, result, sheet_name="Wire Map"):
@@ -4189,13 +4907,13 @@ def validate_wiremap_network_profiles(wb, result):
                          f"profile names must match exactly.)")
 
 
-def _effective_breakout(breakouts):
-    """The breakout a port shared by profiles renders as.
+def _single_breakout(breakouts):
+    """The one breakout every profile on a port agrees on, else None.
 
-    Last-wins precedence as the template emits them: 8x, then 2x, then 4x.
+    Profiles that disagree are reported by validate_wiremap_parent_breakouts_agree;
+    no breakout is chosen for them.
     """
-    return next((b for b in (8, 2, 4) if b in breakouts),
-                max(breakouts) if breakouts else None)
+    return next(iter(breakouts)) if len(breakouts) == 1 else None
 
 
 def _wiremap_port_breakouts(wb):
@@ -4203,7 +4921,9 @@ def _wiremap_port_breakouts(wb):
 
     `declared` maps profile name -> declared breakout; `usage` maps
     (switch, parent port) -> {'subs': wired sub-port indexes, 'profiles':
-    the profiles that claim it}.
+    the profiles that claim it, 'whole': the profiles that wire the bare
+    port}. A bare `swpN` claims the whole port, so its profile counts toward
+    the port's ownership like a sub-port's (ERA-215).
     """
     if 'VLANs & Profiles' not in wb.sheetnames or 'Wire Map' not in wb.sheetnames:
         return None
@@ -4240,29 +4960,65 @@ def _wiremap_port_breakouts(wb):
     if c_prof is None or any(a is None or b is None for a, b in sides):
         return None  # non-standard sheet; validate_wire_map reports the shape
 
-    # (switch, port) -> {'subs': set, 'profiles': set}
-    usage = defaultdict(lambda: {'subs': set(), 'profiles': set()})
+    # (switch, port) -> {'subs': set, 'profiles': set, 'whole': set}
+    usage = defaultdict(lambda: {'subs': set(), 'profiles': set(), 'whole': set()})
     for row in wm.iter_rows(min_row=2, values_only=True):
-        prof = str(row[c_prof] or '').strip()
-        if prof and prof not in declared and _GPU_RAIL_PROFILE_RE.match(prof):
-            # Per-rail GPU profiles ("GPU Rail 1 Plane 1") resolve to a VLAN
-            # row, not a Port Profiles row, so they declare no breakout of
-            # their own. They are still GPU access ports and share the GPU
-            # profile's breakout. Without this they fall through the
-            # `not in declared` skip below and the largest port population in
-            # the fabric goes completely unchecked — silently.
-            prof = _GPU_PROFILE_NAME
+        prof = _effective_port_profile(str(row[c_prof] or '').strip(), declared)
         if not prof or prof not in declared:
             continue  # unknown profiles are reported by the profile-name check
         for c_sys, c_port in sides:
             sysname = str(row[c_sys] or '').strip()
             m = SWP_PORT_RE.match(str(row[c_port] or '').strip())
-            if not sysname or not m or m.group(2) is None:
+            if not sysname or not m:
                 continue
             key = (sysname, int(m.group(1)))
-            usage[key]['subs'].add(int(m.group(2)))
+            if m.group(2) is None:
+                usage[key]['whole'].add(prof)
+            else:
+                usage[key]['subs'].add(int(m.group(2)))
             usage[key]['profiles'].add(prof)
     return declared, usage
+
+
+def validate_wiremap_parent_breakouts_agree(wb, result):
+    """Every profile claiming one physical port must declare the same breakout.
+
+    A port has one breakout. Profiles that claim the same parent with different
+    breakouts are an error naming the port and every claiming profile
+    (ERA-198). No breakout is chosen for such a port: the order the template
+    emits its breakout lines in says nothing about the hardware, and a silent
+    winner would hide the workbook error. Each profile looks self-consistent
+    on its own, so the check is keyed by (switch, parent port).
+
+    A bare `swpN` claim counts toward the parent like a sub-port claim
+    (ERA-215), in either row order and whether or not either row is disabled.
+    Profiles that agree on the breakout still cannot wire the bare port and
+    its sub-ports together: a port is either whole or broken out.
+    """
+    resolved = _wiremap_port_breakouts(wb)
+    if resolved is None:
+        return
+    declared, usage = resolved
+
+    def claim(profiles):
+        return ', '.join(f"{p} ({declared[p]}x)" for p in sorted(profiles))
+
+    for (sysname, port), data in sorted(usage.items()):
+        if len({declared[p] for p in data['profiles']}) >= 2:
+            result.error(
+                "Wire Map",
+                f"{sysname} swp{port}: claimed by profiles with different "
+                f"breakouts: {claim(data['profiles'])}. A physical port has one "
+                f"breakout. Give these profiles the same Breakout, or move one "
+                f"profile's links to another port.")
+        elif data['whole'] and data['subs']:
+            result.error(
+                "Wire Map",
+                f"{sysname} swp{port}: wired both as the whole port "
+                f"swp{port} and as sub-port(s) "
+                f"{', '.join('s' + str(s) for s in sorted(data['subs']))}, by "
+                f"{claim(data['profiles'])}. A physical port is either whole "
+                f"or broken out. Wire the bare port or its sub-ports, not both.")
 
 
 def validate_wiremap_subports_fit_breakout(wb, result):
@@ -4275,16 +5031,9 @@ def validate_wiremap_subports_fit_breakout(wb, result):
     generates and validates cleanly, then fails at `nv config apply` on the
     switch, which is the worst place to find out.
 
-    This is the same failure documented at _RENDERABLE_BREAKOUT_LANES, reached
-    by a different route: not an illegal (breakout, lanes) pair, but a physical
-    port claimed by two profiles with different breakouts, where the coarser
-    one wins and silently truncates the other's sub-ports.
-
-    Resolution order matters. core_nvue_cli.j2 emits the three buckets in
-    4x -> 2x -> 8x order and NVUE is last-wins per port, so for a shared port
-    8x beats 2x beats 4x. Modelled exactly here — checking against the
-    *declared* breakout of each profile independently would miss the conflict,
-    since each profile looks self-consistent on its own.
+    A port claimed by profiles with different breakouts has no breakout to
+    check against; validate_wiremap_parent_breakouts_agree reports it and it
+    is skipped here.
     """
     resolved = _wiremap_port_breakouts(wb)
     if resolved is None:
@@ -4292,8 +5041,9 @@ def validate_wiremap_subports_fit_breakout(wb, result):
     declared, usage = resolved
 
     for (sysname, port), data in sorted(usage.items()):
-        breakouts = {declared[p] for p in data['profiles']}
-        effective = _effective_breakout(breakouts)
+        if not data['subs']:
+            continue  # whole-port claims only: no sub-port to fit
+        effective = _single_breakout({declared[p] for p in data['profiles']})
         if effective is None:
             continue
 
@@ -4327,10 +5077,8 @@ def validate_wiremap_subports_fit_breakout(wb, result):
             f"{', '.join('s' + str(s) for s in impossible)}, but the port "
             f"renders as {effective}x breakout (sub-ports s0-s{effective - 1} "
             f"only). Claimed by: {detail}. "
-            + ("Two profiles claim this port with different breakouts and the "
-               "coarser one wins. " if len(breakouts) > 1 else "")
-            + "The config would reference sub-ports that were never created "
-              "and be rejected at 'nv config apply'.")
+            "The config would reference sub-ports that were never created "
+            "and be rejected at 'nv config apply'.")
 
 
 # Per-cell Port Side / Cable Split findings listed before the rest are counted.
@@ -4406,10 +5154,10 @@ def validate_wiremap_cable_position(wb, result):
                             f"not {row[c]!r}.")
                 continue
             data = usage.get((sysname, int(m.group(1))))
-            width = _effective_breakout({declared[p] for p in data['profiles']}) if data else None
+            width = _single_breakout({declared[p] for p in data['profiles']}) if data else None
             subport = int(m.group(2))
             if width is None or width < 2 or subport >= width:
-                continue  # no breakout to compare against, or reported as impossible
+                continue  # no single breakout to compare against, or reported as impossible
             want_side, want_split = breakout_cable_position(subport, width)
             side = _cable_position_value(row[c_side]) if c_side is not None else None
             wrong = [(name, c, got, want) for name, c, got, want in
@@ -4549,10 +5297,9 @@ def validate_isl_parents_fully_accounted(wb, result):
             continue  # not an ISL parent
         if functions.get(sysname) not in _EXCEL_DRIVEN_BREAKOUT_FUNCTIONS:
             continue
-        breakouts = {declared[p] for p in data['profiles']}
-        # Same last-wins precedence the template emits: 8x, then 2x, then 4x.
-        effective = next((b for b in (8, 2, 4) if b in breakouts),
-                         max(breakouts) if breakouts else None)
+        # Conflicting breakouts are an error in
+        # validate_wiremap_parent_breakouts_agree; no width to account against.
+        effective = _single_breakout({declared[p] for p in data['profiles']})
         if not effective:
             continue
         missing = sorted(set(range(effective)) - data['seen'])
@@ -5293,7 +6040,7 @@ def _switch_function(wb, name):
 
 
 def validate_cross_sheet_data(settings, parsed_nodes, parsed_vlans, result,
-                              ext_storage_names=None):
+                              ext_storage_names=None, oob_dhcp_clients=0):
     """Cross-validate data between Settings, Nodes, and VLANs sheets.
 
     The mgmt_subnets-based node-IP-containment and VLAN-overlap checks that
@@ -5309,6 +6056,8 @@ def validate_cross_sheet_data(settings, parsed_nodes, parsed_vlans, result,
          mgmt IP outside every OOB subnet is unreachable. Replaces the
          mgmt_subnets-based node-IP-containment check.
       d. Multiple distinct OOB VLAN subnets require L3 OOB.
+      e. ERA-256 (ADR-0184): exactly one OOB VLAN, numbered 200, in every
+         oob_uplink_mode, Air or physical.
     """
     oob_nodes = [
         n for n in parsed_nodes
@@ -5415,6 +6164,32 @@ def validate_cross_sheet_data(settings, parsed_nodes, parsed_vlans, result,
             "oob_uplink_mode = l3). A single shared OOB subnet is the "
             "only L2-OOB option.")
 
+    # (e) ERA-256 / ADR-0184: oob_nvue_cli.j2 binds the bridge, VNI and SVI to
+    # literal VLAN 200 while the access ports follow `oob_access_vlan`, and the
+    # Air host renderer and the OOB DHCP planner assume one OOB subnet. Any
+    # other layout renders inconsistently, whatever oob_uplink_mode or
+    # deploy_in_air says, so reject it until v10 supports it.
+    access = {n.get('name'): oob_access_vlan(n, parsed_vlans) for n in oob_nodes}
+    off_template = {name: vid for name, vid in access.items() if vid != OOB_TEMPLATE_VLAN}
+    oob_vlan_ids = sorted(oob_ids)
+    if (len(mapping['oob_vlans']) > 1 or len(mapping['subnets']) > 1
+            or off_template or any(v != OOB_TEMPLATE_VLAN for v in oob_vlan_ids)):
+        subnets = sorted({str(v.get('subnet')) for v in mapping['oob_vlans'] if v.get('subnet')})
+        detail = ''
+        if off_template:
+            detail = ' Access VLAN per OOB switch: ' + ', '.join(
+                f"{name} {vid}" for name, vid in sorted(access.items())) + '.'
+        result.error(
+            "VLANs & Profiles",
+            f"OOB VLAN(s) {', '.join(str(v) for v in oob_vlan_ids) or 'none'} "
+            f"(subnet(s) {', '.join(subnets) or 'none'}): multi-VLAN OOB is not "
+            f"supported in this release.{detail} The OOB switch configuration "
+            f"puts the bridge, VNI and SVI on VLAN {OOB_TEMPLATE_VLAN} and the "
+            f"servers and DHCP use a single OOB subnet. Use exactly one OOB "
+            f"VLAN (VRF OOB), numbered {OOB_TEMPLATE_VLAN}, for every OOB "
+            f"switch; this applies to L2 and L3 OOB, in Air and on physical "
+            f"sites (ADR-0184).")
+
     # (d2) ERA-138: `ztp_server` is validated as an IP but nothing downstream
     # reads it, in either OOB uplink mode — the OOB-subnet ZTP reservation is
     # always <oob-subnet>+ZTP_SERVER_OCTET (oob_reserved.py) and the inventory
@@ -5474,10 +6249,12 @@ def validate_cross_sheet_data(settings, parsed_nodes, parsed_vlans, result,
     # which names the subnet, the claimant and the free count.
     if oob_nets:
         try:
-            plan_infra_addresses(settings, parsed_vlans,
-                                 _parser_shaped_nodes(parsed_nodes),
-                                 {'air_mgmt_subnet': settings.get('air_mgmt_subnet')},
-                                 ext_storage_names=ext_storage_names)
+            _plan = plan_infra_addresses(settings, parsed_vlans,
+                                         _parser_shaped_nodes(parsed_nodes),
+                                         {'air_mgmt_subnet': settings.get('air_mgmt_subnet')},
+                                         ext_storage_names=ext_storage_names,
+                                         oob_dhcp_clients=oob_dhcp_clients)
+            _check_oob_dhcp_pools(_plan, oob_dhcp_clients, result)
         except InfraCapacityError as exc:
             net = _parse_cidr(exc.subnet, context="OOB VLAN subnet")
             usable = (ipaddress.IPv4Network(exc.subnet, strict=False).num_addresses - 2
@@ -5493,6 +6270,46 @@ def validate_cross_sheet_data(settings, parsed_nodes, parsed_vlans, result,
         except ValueError as exc:
             result.error("VLANs & Profiles",
                          f"Infrastructure address planning failed: {exc}")
+
+
+def _check_oob_dhcp_pools(plan, clients, result):
+    """Check all planned ranges, even when no dynamic leases are required.
+
+    Air omits physical-only ports but L2 still emits an OOB dnsmasq range.
+    Never let that range overlap an assigned or reserved address.
+    """
+    for plane in plan.get('oob') or []:
+        if plane['dhcp_pool'] is None:  # Air L3 serves only air-mgmt.
+            continue
+        ranges = [plane['dhcp_pool'], *plane.get('dhcp_extra_ranges', [])]
+        size = 0
+        previous_end = None
+        for start, end in sorted(ranges, key=lambda r: ipaddress.IPv4Address(r[0])):
+            lo, hi = ipaddress.IPv4Address(start), ipaddress.IPv4Address(end)
+            if previous_end is not None and lo <= previous_end:
+                result.error("VLANs & Profiles", f"OOB DHCP ranges overlap on {plane['subnet']} at {start}.")
+                break
+            previous_end = hi
+            clashes = sorted((a for a in plane.get('taken') or []
+                              if lo <= ipaddress.IPv4Address(a) <= hi),
+                             key=ipaddress.IPv4Address)
+            if clashes:
+                result.error(
+                    "VLANs & Profiles",
+                    f"OOB DHCP pool {start}-{end} on {plane['subnet']} contains "
+                    f"{len(clashes)} static/reserved address(es) (first: "
+                    f"{clashes[0]}). Check OOB reservations (ADR-0112).")
+                break
+            size += pool_size((start, end))
+        else:
+            if size < clients:
+                label = f"{start}-{end}" if len(ranges) == 1 else f"across {len(ranges)} ranges"
+                result.error(
+                    "VLANs & Profiles",
+                    f"OOB DHCP pool {label} on {plane['subnet']} holds "
+                    f"{size} addresses but the Wiremap cables {clients} OOB DHCP "
+                    f"clients (Display in Air = No rows on OOB switches). Check "
+                    f"address assignments and OOB capacity (ADR-0112).")
 
 
 def _parser_shaped_nodes(parsed_nodes):
@@ -5519,6 +6336,7 @@ def _parser_shaped_nodes(parsed_nodes):
             'prefix': n.get('prefix') or 24,
             'gateway': n.get('gateway') or '',
             'oob_vlan': n.get('oob_vlan') or '',
+            'oob_svi': n.get('oob_svi'),
         })
     return out
 
@@ -5653,12 +6471,15 @@ def validate_oob_mgmt_ip_collisions(parsed_nodes, result, settings=None,
     # NOT idx 0..11. Claiming a global count against every subnet invents
     # phantom SVIs in the high block and fails a legitimate multi-subnet
     # workbook on a collision that does not exist.
-    _oob_nodes = [n for n in parsed_nodes
-                  if canonical_category(n.get('function'), n.get('name')) == 'oob-switch']
+    _all_oob_nodes = [n for n in parsed_nodes
+                      if canonical_category(n.get('function'), n.get('name')) == 'oob-switch']
+    _oob_nodes = [n for n in _all_oob_nodes
+                  if n.get('enabled', True) and not n.get('is_air_documentary')]
     _per_subnet = {}
-    if _oob_nodes:
+    _map = {}
+    if _all_oob_nodes:
         try:
-            _map = resolve_oob_vlans(parsed_vlans or [], _oob_nodes)
+            _map = resolve_oob_vlans(parsed_vlans or [], _all_oob_nodes)
             for _n in _oob_nodes:
                 _vlan = (_map.get('vlan_by_switch') or {}).get(_n['name']) or {}
                 _sub = (_vlan.get('subnet') or '').strip()
@@ -5678,10 +6499,55 @@ def validate_oob_mgmt_ip_collisions(parsed_nodes, result, settings=None,
     # In l2 uplink mode the collapsed-core switches hold SVIs on the same OOB
     # VLAN (ERA-135); claim them so a collision with an oob-switch SVI or a
     # Nodes-tab mgmt IP is caught here, and walk the oob-switch SVIs exactly
-    # as the generator does (skipping the core addresses).
+    # as the generator does (skipping the core and explicit OOB-in addresses).
     _shaped_nodes = _parser_shaped_nodes(parsed_nodes)
-    _core_names = sorted(n['name'] for n in _shaped_nodes
-                         if n['status'] == 'Active' and n['category'] == 'core')
+    # Workbook row order, as the generator walks them (issue #112).
+    _core_names = [n['name'] for n in _shaped_nodes
+                   if n['status'] == 'Active' and n['category'] == 'core']
+    _explicit_by_subnet = {}
+    # Active rows only: the generator ignores a Disabled/Air-only row's OOB in.
+    for _node in _oob_nodes:
+        _raw_explicit = _node.get('oob_svi')
+        if not _raw_explicit:
+            continue
+        _raw_ip = str(_raw_explicit).strip().split('/', 1)[0].strip()
+        _ref = _node.get('oob_svi_ref', f"Nodes row {_node.get('row')}")
+        try:
+            _address = ipaddress.IPv4Address(_raw_ip)
+        except ValueError:
+            result.error(
+                "Nodes",
+                f"{_ref}: OOB in value {_raw_explicit!r} is not a valid IPv4 address.")
+            continue
+        claims.append((f"{_node['name']} SVI (explicit at {_ref})", str(_address)))
+        _vlan = (_map.get('vlan_by_switch') or {}).get(_node['name']) or {}
+        _vlan_subnet = str(_vlan.get('subnet') or '').strip()
+        if not _vlan_subnet:
+            continue
+        try:
+            _network = ipaddress.IPv4Network(_vlan_subnet, strict=False)
+        except ValueError:
+            continue
+        if _address not in _network:
+            result.error(
+                "Nodes",
+                f"{_ref}: OOB in address {_address} is outside the resolved OOB "
+                f"subnet {_network}.")
+            continue
+        _explicit_by_subnet.setdefault(_vlan_subnet, {})[_node['name']] = str(_address)
+        _gateway_raw = str(_vlan.get('gateway') or '').split('/', 1)[0].strip()
+        try:
+            _gateway = (ipaddress.IPv4Address(_gateway_raw) if _gateway_raw
+                        else _network.network_address + 1)
+        except ValueError:
+            _gateway = None
+        if (_address in (_network.network_address, _network.broadcast_address)
+                or (_gateway is not None and _address == _gateway)):
+            result.error(
+                "Nodes",
+                f"{_ref}: OOB in address {_address} is the OOB subnet's network, "
+                f"broadcast, or gateway address.")
+
     for _sub, _members in _per_subnet.items():
         _parsed = _parse_cidr(_sub, context="OOB VLAN")
         if not _parsed:
@@ -5697,8 +6563,15 @@ def validate_oob_mgmt_ip_collisions(parsed_nodes, result, settings=None,
         _core_svis = collapsed_core_svi_ips(settings, _shaped_nodes, _sub, _gw)
         for _name, _ip in zip(_core_names, _core_svis):
             claims.append((f"{_name} OOB SVI (generated)", _ip))
-        _svis = oob_switch_svi_ips(_base, _last, len(_members), _prefix, skip=_core_svis)
-        for _name, _ip in zip(sorted(_members), _svis):
+        _members_by_name = {n['name']: n for n in _oob_nodes}
+        _explicit_addresses = list((_explicit_by_subnet.get(_sub) or {}).values())
+        _auto_members = [name for name in _members
+                         if not _members_by_name[name].get('oob_svi')]
+        _svis = oob_switch_svi_ips(
+            _base, _last, len(_auto_members), _prefix,
+            skip=_core_svis + _explicit_addresses)
+        # Switch Data row order, as the generator walks it (ERA-171).
+        for _name, _ip in zip(_auto_members, _svis):
             claims.append((f"{_name} SVI (generated)", _ip))
 
     oob_mode = (settings or {}).get('oob_uplink_mode')
@@ -6014,6 +6887,8 @@ def validate_excel(xlsx_path):
         return result
 
     validate_no_template_markers(wb, result)
+    validate_intake_headers(wb, result)
+    validate_intake_wiremap_rows(wb, result)
 
     try:
         validate_network_data_vlan_ids(wb, result)
@@ -6081,6 +6956,7 @@ def validate_excel(xlsx_path):
         # rollout introduces Port Mode = L3 for external uplinks)
         print("  Checking Port Profiles...")
         validate_port_profiles(wb['VLANs & Profiles'], result)
+        validate_trunk_untagged_vlan(wb['VLANs & Profiles'], result)
         # 4c. gpu_vlan_mode must match the actual VLAN rows present.
         print("  Checking gpu_vlan_mode consistency...")
         validate_gpu_vlan_mode_consistency(settings, parsed_vlans, result)
@@ -6088,6 +6964,7 @@ def validate_excel(xlsx_path):
         # Port Profile / VLAN row / Air- prefix.
         print("  Checking Wire Map Network Profile names...")
         validate_wiremap_network_profiles(wb, result)
+        validate_wiremap_parent_breakouts_agree(wb, result)
         validate_wiremap_subports_fit_breakout(wb, result)
         validate_wiremap_cable_position(wb, result)
         validate_isl_parents_fully_accounted(wb, result)
@@ -6148,6 +7025,12 @@ def validate_excel(xlsx_path):
         validate_8x_breakout_odd_ports(wb['Wire Map'], result, "Wire Map")
         print("  Checking switch hardware port limits...")
         validate_switch_hardware_ports(wb, settings, nodes_function_map, result)
+        print("  Checking Wiremap Port Disabled...")
+        validate_port_disabled(wb, settings, nodes_function_map, result)
+        print("  Checking whole-port profiles against switch hardware...")
+        validate_whole_port_profile_modes(wb, nodes_function_map, result)
+        print("  Checking Wiremap endpoint roles...")
+        validate_wiremap_endpoint_roles(wb, result)
 
     # 6. Air_Only
     air_ports = {}
@@ -6196,8 +7079,11 @@ def validate_excel(xlsx_path):
     # by the unit test on validate_tiers_consistency.
     print("  Checking ns_tiers/ew_tiers consistency...")
     roles_present = set(nodes_function_map.values())
+    # A non-integer value is already an error from validate_settings; leave
+    # it out here rather than crash on int().
     declared_tiers = {k: settings[k] for k in ('ns_tiers', 'ew_tiers')
-                      if settings.get(k) not in (None, '')}
+                      if settings.get(k) not in (None, '')
+                      and _is_whole_number(settings[k])}
     if declared_tiers:
         for msg in validate_tiers_consistency(declared_tiers, roles_present):
             result.error("Settings", msg)
@@ -6222,22 +7108,27 @@ def validate_excel(xlsx_path):
     # Claimants are derived from the same parser-shaped records and the same
     # disabled-wire filtering the generator uses, so both count alike.
     _ext_storage_names = []
+    _oob_dhcp_clients = 0
     if 'Wire Map' in wb.sheetnames:
         _shaped_nodes = _parser_shaped_nodes(parsed_nodes)
         _disabled = {n['name'] for n in _shaped_nodes
                      if n['status'] == 'Disabled' and n.get('name')}
         try:
-            _ext_storage_names = air_ext_storage_names(
-                _shaped_nodes, _build_wiremap_row_list(
-                    wb['Wire Map'],
-                    wb['Air_Only'] if 'Air_Only' in wb.sheetnames else None,
-                    disabled_names=_disabled))
+            _wm_rows = _build_wiremap_row_list(
+                wb['Wire Map'],
+                wb['Air_Only'] if 'Air_Only' in wb.sheetnames else None,
+                nodes_function_map={n['name']: n.get('category')
+                                    for n in _shaped_nodes if n.get('name')},
+                disabled_names=_disabled)
+            _ext_storage_names = air_ext_storage_names(_shaped_nodes, _wm_rows)
+            _oob_dhcp_clients = oob_dhcp_client_count(_wm_rows, settings=settings)
         except ValueError:
             pass  # malformed Wire Map header is reported by validate_wire_map
     if settings or parsed_nodes or parsed_vlans:
         print("  Checking cross-sheet data consistency...")
         validate_cross_sheet_data(settings, parsed_nodes, parsed_vlans, result,
-                                  ext_storage_names=_ext_storage_names)
+                                  ext_storage_names=_ext_storage_names,
+                                  oob_dhcp_clients=_oob_dhcp_clients)
 
     # 8b. mgmt-IP collision gate — hard fail on duplicate / reserved-octet IPs
     #     on the flat OOB /24 AND on any Nodes-tab host that strays into the
@@ -6253,7 +7144,10 @@ def validate_excel(xlsx_path):
         validate_gpu_subnet_capacity(wb, parsed_nodes, parsed_vlans, settings,
                                      result)
         validate_dataplane_svi_collisions(parsed_nodes, parsed_vlans, result)
-        validate_declared_dataplane_ips(wb, result)
+        validate_host_addresses(wb, result, deploy_in_air=_deploy_in_air(settings))
+        validate_gpu_routing_tables(wb, result, deploy_in_air=_deploy_in_air(settings))
+        validate_network_common_keys(wb, result)
+        validate_host_bonds_match_wire_map(wb, result)
 
     # 8c. ERA-40 — prefix alignment. An isolated (GPU) subnet that lands inside
     #     the advertised loopback supernet leaks the compute fabric to the
@@ -6279,6 +7173,9 @@ def validate_excel(xlsx_path):
     if parsed_nodes:
         print("  Checking single-tier SU scaling...")
         validate_single_tier_su(settings, parsed_nodes, result)
+
+    # 9b. ADR-0150: inference-only toggle (ERA-192)
+    validate_inference_only(wb, settings, parsed_nodes, parsed_vlans, result)
 
     # 10. Air OOB cabling sanity (each active node should have exactly
     #     ONE Display=Yes OOB row — Air can only have 1 link up; multi
@@ -6631,7 +7528,176 @@ def find_dataplane_svi_collisions(host_ips, fabric_ips):
     return hits
 
 
-def validate_declared_dataplane_ips(wb, result):
+def _build_devices_inputs(wb):
+    """build_devices() arguments from the legacy views, as the generator reads them."""
+    from excel_parser import (_build_wiremap_row_list, build_nodes_function_map,
+                              parse_node_mgmt_mapping, parse_nodes, parse_settings,
+                              parse_vlans)
+    if 'Switch Data' in wb.sheetnames and 'Host Data' in wb.sheetnames:
+        nodes = _parse_intake_nodes(wb)
+    else:
+        nodes = parse_nodes(wb['Nodes'])
+    settings = parse_settings(wb['Settings']) if 'Settings' in wb.sheetnames else {}
+    vlans = (parse_vlans(wb['VLANs & Profiles'])
+             if 'VLANs & Profiles' in wb.sheetnames else [])
+    node_oob_mapping, wiremap_rows = {}, None
+    if 'Wire Map' in wb.sheetnames:
+        ws_wm = wb['Wire Map']
+        ws_air_only = wb['Air_Only'] if 'Air_Only' in wb.sheetnames else None
+        fmap = build_nodes_function_map(nodes)
+        disabled = {(n.get('name') or '').strip() for n in nodes
+                    if n.get('status') == 'Disabled' and n.get('name')}
+        node_oob_mapping = parse_node_mgmt_mapping(ws_wm)
+        wiremap_rows = _build_wiremap_row_list(
+            ws_wm, ws_air_only, nodes_function_map=fmap,
+            disabled_names=disabled)
+    mode = str(settings.get('gpu_vlan_mode', 'single')).strip().lower()
+    if mode not in ('single', 'per_rail', 'per_rail_per_plane'):
+        mode = 'single'
+    return nodes, vlans, node_oob_mapping, wiremap_rows, mode
+
+
+def validate_gpu_routing_tables(wb, result, *, deploy_in_air):
+    """ERA-256 / ADR-0184: every GPU NIC of a host needs its own routing table.
+
+    Runs the generator's own build_devices() and checks the `table` values it
+    emits (excel_parser.gpu_routing_table_problems), so the check and the
+    renderer use one formula. Tables are not renumbered: a workbook whose GPU
+    VLANs make two NICs of one host share a table, or land on a kernel table
+    or bond0's table, is rejected.
+    """
+    from excel_parser import DeclaredIpError, _parse_intake_host_declarations, build_devices
+    intake = 'Host Data' in wb.sheetnames and 'Switch Data' in wb.sheetnames
+    if not intake and 'Nodes' not in wb.sheetnames:
+        return
+    try:
+        nodes, vlans, node_oob_mapping, wiremap_rows, mode = _build_devices_inputs(wb)
+        devices = build_devices(nodes, vlans, node_oob_mapping, wiremap_rows,
+                                gpu_vlan_mode=mode,
+                                declared_ips=_parse_intake_host_declarations(wb) if intake else None,
+                                deploy_in_air=deploy_in_air)
+    except (DeclaredIpError, ValueError):
+        return  # reported by validate_host_addresses / the address checks
+    common = {vlan_common_key(v): v['id'] for v in vlans if v.get('subnet')}
+    # Compute hosts by role, not by an allocated bond0 address: without the CPU
+    # network the generator allocates no bond0 or GPU addresses at all, which
+    # left the table check nothing to look at.
+    bonded = sorted(n for n, d in devices.items()
+                    if d.get('bond_ip') or d.get('role') == 'compute')
+    if bonded and common.get('cpu') is None:
+        more = f" (and {len(bonded) - 1} more host(s))" if len(bonded) > 1 else ""
+        result.error(
+            "Network Data",
+            f"{bonded[0]}{more}: bond0 needs the CPU network, but no network row is the "
+            f"CPU fabric. The renderers take bond0's routing table, network and "
+            f"gateway from the row whose Fabric Name is 'CPU' or 'CPU/...' "
+            f"(e.g. 'CPU/In-Band'); without it Air puts bond0 in table 300 with "
+            f"no gateway. Name the CPU network that way (ADR-0184).")
+    # Only the physical netplan uses the single-plane GPU VLAN as a table, and
+    # only for a host with an addressed GPU NIC; Air numbers its tables from
+    # it and skips the kernel ones.
+    routed = any(_addressed_gpu_nics(d, (d or {}).get('gpu_ips') or []) for d in devices.values())
+    single = common.get('gpu') if mode == 'single' and not deploy_in_air and routed else None
+    for msg in gpu_routing_table_problems(devices, vlans, cpu_vlan=common.get('cpu'),
+                                          single_plane_vlan=single):
+        result.error(
+            "Network Data",
+            f"{msg}. Each GPU NIC on a host needs its own policy-routing "
+            f"table (table = GPU VLAN + (physical plane - 1) x 100, plus the "
+            f"NIC's index within its plane in dual-plane mode). Renumber the "
+            f"GPU VLANs so every host's tables are distinct and none is 0, "
+            f"253, 254, 255 or the CPU VLAN (ADR-0184).")
+    for msg in gpu_routing_coverage_problems(devices, vlans, deploy_in_air=deploy_in_air):
+        result.error(
+            "Network Data",
+            f"{msg}. Every addressed GPU NIC needs its own source-routing "
+            f"policy; set gpu_vlan_mode to match the GPU network rows "
+            f"(ADR-0184).")
+
+
+def _addressed_gpu_nics(dev, ips):
+    """GPU NICs the server netplan addresses (physical template and Air): one
+    per wired GPU interface while `gpu_ips` lasts (the allocator may reserve
+    more than are wired)."""
+    wired = [i for i in ((dev or {}).get('interfaces') or {}).get('gpu') or [] if i != 'eth0']
+    return min(len(ips), len(wired))
+
+
+def gpu_routing_coverage_problems(devices, vlans, *, deploy_in_air):
+    """ERA-256 / ADR-0184: single-plane hosts (flat `gpu_ips`) whose addressed
+    GPU NICs the renderers would leave without a source-routing policy: Air
+    needs a common GPU row (a blank gateway falls back to the subnet's .1, as
+    the generator does); the physical netplan gives only the first GPU NIC a
+    policy."""
+    gpu_row = next((v for v in vlans if v.get('subnet') and vlan_common_key(v) == 'gpu'), None)
+    found = {}
+    for host in sorted(devices or {}):
+        ips = (devices[host] or {}).get('gpu_ips') or []
+        addressed = _addressed_gpu_nics(devices[host], ips)
+        if not addressed:
+            continue
+        if deploy_in_air and not gpu_row:
+            found.setdefault(f"{addressed} addressed GPU NICs, but no network row is the "
+                             f"common GPU fabric (Fabric Name 'GPU'), so "
+                             f"Air renders them with no source-routing policy", []).append(host)
+        elif not deploy_in_air and addressed > 1:
+            found.setdefault(f"{addressed} addressed GPU NICs in single-plane mode, but the "
+                             f"physical netplan gives only the first one a source-routing "
+                             f"policy", []).append(host)
+    return [f"{hosts[0]}{f' (and {len(hosts) - 1} more host(s))' if len(hosts) > 1 else ''}: {msg}"
+            for msg, hosts in found.items()]
+
+
+def validate_network_common_keys(wb, result):
+    """ERA-256 / ADR-0184: the generator writes `common.<key>_network`,
+    `_gateway` and `_vlan` for each network row under vlan_common_key(name)
+    ("OOB/Backup" -> "oob", "CPU/In-Band" -> "cpu"), and a later row with the
+    same key silently replaces an earlier one. The OOB and CPU keys feed the
+    OOB host routes and DHCP and bond0's routing, so each must come from
+    exactly one row, and `oob` from the VRF-OOB row.
+    """
+    if 'VLANs & Profiles' not in wb.sheetnames:
+        return
+    from excel_parser import parse_vlans
+    try:
+        vlans = parse_vlans(wb['VLANs & Profiles'])
+    except (ValueError, KeyError, TypeError):
+        return  # malformed rows are reported by the VLAN checks
+    rows = {}
+    for v in vlans:
+        if v.get('subnet'):
+            rows.setdefault(vlan_common_key(v), []).append(v)
+    for key in ('oob', 'cpu'):
+        same = rows.get(key, [])
+        if len(same) > 1:
+            names = ', '.join(f"'{v['name']}' (VLAN {v['id']})" for v in same)
+            result.error(
+                "Network Data",
+                f"Networks {names} all map to common.{key}_network, "
+                f"_gateway and _vlan, so the last one silently replaces the "
+                f"others. Rename all but one so its Fabric Name is neither "
+                f"'{key.upper()}' nor '{key.upper()}/...' (ADR-0184).")
+    oob_vrf = [v for v in vlans if v.get('subnet') and str(v.get('vrf') or '').upper() == 'OOB']
+    if oob_vrf and not rows.get('oob'):
+        result.error(
+            "Network Data",
+            f"The VRF OOB network '{oob_vrf[0]['name']}' (VLAN {oob_vrf[0]['id']}) "
+            f"must be named 'OOB' or 'OOB/...': the OOB host routes and DHCP "
+            f"read common.oob_network and _gateway, which only that name sets; "
+            f"under another name they fall back to defaults that may be off "
+            f"the subnet (ADR-0184).")
+    for v in rows.get('oob', []):
+        if str(v.get('vrf') or '').upper() != 'OOB':
+            result.error(
+                "Network Data",
+                f"Network '{v['name']}' (VLAN {v['id']}, VRF {v.get('vrf')}) "
+                f"maps to common.oob_* but is not in VRF OOB; the OOB settings "
+                f"must come from the VRF-OOB VLAN {OOB_TEMPLATE_VLAN} row. "
+                f"Rename it so its Fabric Name is neither 'OOB' nor 'OOB/...' "
+                f"(ADR-0184).")
+
+
+def validate_host_addresses(wb, result, *, deploy_in_air):
     """ADR-0034 / ERA-43: every data-plane IP the operator typed into
     `Host Data` must be applicable exactly as written.
 
@@ -6643,15 +7709,12 @@ def validate_declared_dataplane_ips(wb, result):
 
     Delegates to the parser's `build_devices(declared_ips=...)`, the same
     call `make generate` gates on before it writes anything, so there is one
-    implementation of the rules. Workbooks with no declaration (every shipped
-    form) skip this entirely.
+    implementation of the rules. Without declarations, only check physical
+    DHCP reservations. Air generates its own MACs.
     """
     try:
         from excel_parser import (
-            DeclaredIpError, _parse_intake_host_declarations,
-            _parse_intake_nodes, _build_wiremap_row_list,
-            build_nodes_function_map, parse_node_mgmt_mapping,
-            parse_settings, parse_vlans, build_devices,
+            DeclaredIpError, _parse_intake_host_declarations, build_devices,
         )
     except ImportError:  # pragma: no cover - parser always ships beside this
         return
@@ -6659,35 +7722,22 @@ def validate_declared_dataplane_ips(wb, result):
         return
     declared = _parse_intake_host_declarations(wb)
     if not declared:
+        if not deploy_in_air:
+            try:
+                _physical_host_macs(_parse_intake_nodes(wb))
+            except ValueError as exc:
+                result.error('Host Data', str(exc))
         return
     print(f"  Checking {sum(len(v) for v in declared.values())} declared "
           f"data-plane IP(s) on {len(declared)} host(s)...")
     try:
-        nodes = _parse_intake_nodes(wb)
-        settings = parse_settings(wb['Settings']) if 'Settings' in wb.sheetnames else {}
-        vlans = (parse_vlans(wb['VLANs & Profiles'])
-                 if 'VLANs & Profiles' in wb.sheetnames else [])
-        node_oob_mapping, wiremap_rows = {}, None
-        if 'Wire Map' in wb.sheetnames:
-            ws_wm = wb['Wire Map']
-            ws_air_only = wb['Air_Only'] if 'Air_Only' in wb.sheetnames else None
-            fmap = build_nodes_function_map(nodes)
-            disabled = {(n.get('name') or '').strip() for n in nodes
-                        if n.get('status') == 'Disabled' and n.get('name')}
-            node_oob_mapping = parse_node_mgmt_mapping(ws_wm)
-            wiremap_rows = _build_wiremap_row_list(
-                ws_wm, ws_air_only, nodes_function_map=fmap,
-                disabled_names=disabled)
-        mode = str(settings.get('gpu_vlan_mode', 'single')).strip().lower()
-        if mode not in ('single', 'per_rail', 'per_rail_per_plane'):
-            mode = 'single'
+        nodes, vlans, node_oob_mapping, wiremap_rows, mode = _build_devices_inputs(wb)
         build_devices(nodes, vlans, node_oob_mapping, wiremap_rows,
-                      gpu_vlan_mode=mode, declared_ips=declared)
+                      gpu_vlan_mode=mode, declared_ips=declared, deploy_in_air=deploy_in_air)
     except DeclaredIpError as exc:
         result.error('Host Data', str(exc))
     except ValueError as exc:
-        result.error('Host Data', f"declared data-plane IPs could not be "
-                                  f"checked: {exc}")
+        result.error('Host Data', f"Could not check host addresses. {exc}")
 
 
 def validate_dataplane_svi_collisions(parsed_nodes, parsed_vlans, result):
@@ -6931,6 +7981,60 @@ def validate_plane_symmetry(parsed_nodes, result):
                 f"Plane asymmetry: {p1} {base}-plane1 switch(es) but {p2} "
                 f"{base}-plane2. Dual-plane fabrics are normally symmetric — "
                 f"check for a mislabeled Function or a missing switch.")
+
+
+# canonical_category() results that are E/W switches (excel_parser.CANONICAL_ROLES).
+_EW_SWITCH_ROLES = frozenset({'gsl', 'gsl-plane1', 'gsl-plane2', 'gl-plane1', 'gl-plane2', 'gs-plane1', 'gs-plane2'})
+
+
+def validate_inference_only(wb, settings, parsed_nodes, parsed_vlans, result):
+    """ADR-0150: `inference_only_enabled` is Yes exactly on an ERA-00017 `NA` arch.
+
+    Yes/No per ADR-0121 rules 3-4 (missing or blank = No). `Yes` means no E/W
+    fabric, so any E/W switch, GPU NIC Wire Map row or GPU VLAN is an error.
+    """
+    settings = settings or {}
+    arch = str(settings.get('architecture') or '').strip()
+    raw = settings.get('inference_only_enabled')
+    value = ('yes' if raw else 'no') if isinstance(raw, bool) else str(raw or '').strip().lower()
+    if value not in ('', 'yes', 'no', 'true', 'false', '1', '0'):
+        result.error("Settings", f"'inference_only_enabled' must be Yes/No (or yes/no/true/false), got {raw!r}.")
+        return
+    enabled = value in ('yes', 'true', '1')
+    is_na = re.fullmatch(r'\d+-\d+-\d+-NA', arch) is not None
+    if is_na and not enabled:
+        result.error("Settings", f"Architecture '{arch}' is inference-only: set inference_only_enabled=Yes "
+                                 f"(ADR-0150; missing or blank means No).")
+        return
+    if not enabled:
+        return
+    if not is_na:
+        result.error("Settings", f"inference_only_enabled=Yes on '{arch}': only an ERA-00017 NA arch "
+                                 f"(B = NA, e.g. 2-4-1-NA) is inference-only (ADR-0150).")
+    ew = sorted(n.get('name') or n.get('function') for n in (parsed_nodes or [])
+                if canonical_category(str(n.get('function') or ''), n.get('name')) in _EW_SWITCH_ROLES)
+    if ew:
+        result.error("Nodes", f"inference_only_enabled=Yes but E/W switch(es) present: {', '.join(ew)}.")
+    gpu_profiles = set()
+    if wb is not None and 'Wire Map' in getattr(wb, 'sheetnames', []):
+        ws = wb['Wire Map']
+        try:
+            col_map = build_wiremap_column_map(ws)
+        except ValueError:
+            col_map = None  # malformed header already reported elsewhere
+        if col_map:
+            for row in ws.iter_rows(min_row=2, values_only=True):
+                profile = _wm_cell(row, col_map, 'network_profile')
+                if _classify_node_profile(profile) == 'gpu':
+                    gpu_profiles.add(profile)
+    if gpu_profiles:
+        result.error("Wire Map", f"inference_only_enabled=Yes but GPU NIC row(s) present, profile(s): "
+                                 f"{', '.join(sorted(gpu_profiles))}.")
+    gpu_vlans = sorted(str(v.get('id')) for v in (parsed_vlans or [])
+                       if 'gpu' in str(v.get('name') or '').lower()  # excel_parser subnet_map 'gpu' alias
+                       or str(v.get('vrf') or '').strip().upper() == 'GPU')
+    if gpu_vlans:
+        result.error("VLANs & Profiles", f"inference_only_enabled=Yes but GPU VLAN(s) present: {', '.join(gpu_vlans)}.")
 
 
 def validate_single_tier_su(settings, parsed_nodes, result):
@@ -7232,10 +8336,11 @@ def apply_air_display_fix(xlsx_path, rows):
     name_c, port_c, disp_c = cols.get("system name (a)"), cols.get("port (a)"), cols.get("display in air")
     if not all((name_c, port_c, disp_c)):
         raise ValueError("Wiremap sheet is missing System Name (A) / Port (A) / Display in Air")
-    wanted = {(n, p) for n, p in rows}
+    wanted = {(n, canonical_swp_port(p)) for n, p in rows}
     changed = 0
     for r in range(intake_to_legacy.header_row(ws) + 1, ws.max_row + 1):
-        key = (str(ws.cell(r, name_c).value or '').strip(), str(ws.cell(r, port_c).value or '').strip())
+        key = (str(ws.cell(r, name_c).value or '').strip(),
+               canonical_swp_port(str(ws.cell(r, port_c).value or '').strip()))
         if key in wanted and str(ws.cell(r, disp_c).value or '').strip().lower() != 'yes':
             ws.cell(r, disp_c).value = "Yes"
             changed += 1

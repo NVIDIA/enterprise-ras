@@ -3,18 +3,18 @@
 # SPDX-License-Identifier: MIT
 """Generation must refuse to emit two switches sharing a loopback /32.
 
-Guard for ERA-97 / GitLab #65. Three sources disagree about the N/S loopback
-block map — the map declared in loopback_allocation.py, the layout the workbook
-generator emits, and the blank-Loopbacks-sheet fallback in excel_parser.py.
-Which is authoritative is an open owner decision (D1).
+Guard for ERA-97 / GitLab #65. The declared N/S loopback map
+(loopback_allocation.py, docs/LOOPBACKS.md) now matches what the workbook
+generator emits (ERA-110 / ADR-0118); the blank-Loopbacks-sheet fallback in
+excel_parser.py still uses older spine/OOB-switch offsets.
 
 This guard is deliberately AUTHORITY-NEUTRAL: it takes no side on the block
-map, and only catches the harm all three can produce — two switches sharing a
+map, and only catches the harm either can produce — two switches sharing a
 BGP router-id, which in an EVPN fabric fails silently at runtime.
 
-Known margins when this was written: the fallback collides at 11 N/S leaves
-(largest shipped fabric has 8) and the workbook path at 21 OOB switches
-(largest shipped has 16).
+Known margins: the fallback collides at 11 N/S leaves (largest shipped fabric
+has 8) and the workbook path at 21 OOB switches (largest shipped has 18,
+2-4-5-800 SU8).
 """
 import sys
 from pathlib import Path

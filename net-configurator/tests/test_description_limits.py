@@ -37,7 +37,7 @@ from pathlib import Path
 import pytest
 
 NC = Path(__file__).resolve().parent.parent
-_SHIPPED_SITES = ("default", "largescale")
+_SHIPPED_SITES = ("default", "largescale", "l2-storage")
 
 # ERA-71, bisected on csl-01 (5.16.1): 80 OK, 81 -> "is not one of ['none']".
 MAX_DESCRIPTION_LEN = 80

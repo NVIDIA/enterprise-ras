@@ -35,6 +35,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import isolated_tree  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 VALIDATOR = REPO / "scripts" / "validate_excel.py"
@@ -42,10 +43,9 @@ VALIDATOR = REPO / "scripts" / "validate_excel.py"
 # Both shipped sites, named explicitly rather than globbed as `input/*/*/*.xlsx`, because
 # a developer's throwaway site under `input/<arch>/<name>/` must not be able to fail this
 # suite — and must not be able to *satisfy* it either.
-SHIPPED_SITES = ("default", "largescale")
-NESTED = sorted(p for site in SHIPPED_SITES for p in REPO.glob(f"input/*/{site}/*.xlsx")
-                if not str(p).endswith(".intake.xlsx"))
-FLAT = sorted(p for p in REPO.glob("input/*.xlsx") if re.match(r"(sample|largescale)-", p.name))
+SHIPPED_SITES = ("default", "largescale", "l2-storage")
+NESTED = isolated_tree.published_workbooks(sites=SHIPPED_SITES)
+FLAT = isolated_tree.published_workbooks(sites=(), flat=True)
 SHIPPED = NESTED + FLAT
 
 

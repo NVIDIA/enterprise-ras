@@ -438,9 +438,17 @@ devices:
       bond_ip1: 172.16.179.115/24
       bond_ip2: 172.16.179.116/24
 oob:
-  2-4-3-200:
+  2-4-3-200: &nc_2_4_3_200_1
     timezone: Etc/Zulu
     oob_vlan: '200'
+  # 2-4-1-NA (ADR-0150, ERA-00017-001 v02) is 2-4-3-200's N/S fabric with no
+  # E/W NIC. Aliased, not copied, so the two must not drift.
+  2-4-1-NA: *nc_2_4_3_200_1
+  2-2-1-NA: *nc_2_4_3_200_1
+  2-8-1-NA: *nc_2_4_3_200_1
+  # 2-2-3-400 (ERA-212, ERA-00017-001 v02) is 2-4-3-200's fabric with 2 GPUs
+  # per node. Aliased, not copied, so the two must not drift.
+  2-2-3-400: *nc_2_4_3_200_1
   2-4-5-800:
     timezone: Etc/UTC
     oob_vlan: 200
@@ -465,9 +473,9 @@ oob:
     timezone: Etc/Zulu
     oob_vlan: '200'
 core:
-  2-4-3-200:
+  2-4-3-200: &nc_2_4_3_200_core
     timezone: Etc/Zulu
-    telemetry:
+    telemetry: &nc_2_4_3_200_telemetry
       enabled: true
       histogram:
         counter:
@@ -486,7 +494,7 @@ core:
         count: 120
         name: /var/run/cumulus/histogram_stats
       snapshot_interval: 10
-    default_vrf_bgp:
+    default_vrf_bgp: &nc_2_4_3_200_default_vrf_bgp
       address_family:
         ipv4_unicast:
           enable: true
@@ -514,19 +522,19 @@ core:
           ipv4_unicast:
             enable: true
             policy_outbound_route_map: OUTBOUND_ERA_PREFIXES
-    nve_vxlan:
+    nve_vxlan: &nc_2_4_3_200_nve_vxlan
       her: evpn
       flooding_enable: true
       decap_dscp: preserve
       encap_dscp: copy
-    community_list:
+    community_list: &nc_2_4_3_200_community_list
     - id: '11'
       rule:
       - id: '100'
         description: match_exit_learned_route_tag
         action: permit
         community: '11:11'
-    route_map:
+    route_map: &nc_2_4_3_200_route_map
     - id: BLOCK_VTEPS
       rule:
       - id: '10'
@@ -667,7 +675,8 @@ core:
         - type: ext-community-bw
           value: multipaths
     vrf_config:
-    - id: EXIT
+    - &nc_2_4_3_200_vrf_exit
+      id: EXIT
       vlan: 3004
       vni: '5004'
       route_export: true
@@ -701,7 +710,8 @@ core:
               enable: true
               policy:
                 outbound_route_map: OUTBOUND_ERA_PREFIXES
-    - id: INBAND
+    - &nc_2_4_3_200_vrf_inband
+      id: INBAND
       vlan: 3002
       vni: '5002'
       route_export: true
@@ -730,7 +740,8 @@ core:
             route_export_to_evpn: true
           l2vpn_evpn:
             enable: true
-    - id: OOB
+    - &nc_2_4_3_200_vrf_oob
+      id: OOB
       vlan: 3001
       vni: '5001'
       bgp:
@@ -746,6 +757,23 @@ core:
               route_map: OOB_FILTER
           l2vpn_evpn:
             enable: true
+  # 2-4-1-NA: 2-4-3-200's core policy minus VRF GPU, which an `NA` arch does
+  # not have (ADR-0150). The shared parts are aliased so they cannot drift.
+  2-4-1-NA: &nc_na_core
+    timezone: Etc/Zulu
+    telemetry: *nc_2_4_3_200_telemetry
+    default_vrf_bgp: *nc_2_4_3_200_default_vrf_bgp
+    nve_vxlan: *nc_2_4_3_200_nve_vxlan
+    community_list: *nc_2_4_3_200_community_list
+    route_map: *nc_2_4_3_200_route_map
+    vrf_config:
+    - *nc_2_4_3_200_vrf_exit
+    - *nc_2_4_3_200_vrf_inband
+    - *nc_2_4_3_200_vrf_oob
+  2-2-1-NA: *nc_na_core
+  2-8-1-NA: *nc_na_core
+  # 2-2-3-400 (ERA-212): 2-4-3-200's core policy, VRF GPU included.
+  2-2-3-400: *nc_2_4_3_200_core
   2-4-5-800:
     vrfs:
       INBAND:
@@ -2062,7 +2090,7 @@ core:
           l2vpn_evpn:
             enable: true
 host_vars:
-  2-4-3-200:
+  2-4-3-200: &nc_2_4_3_200_3
     dhcp-edge:
       ansible_host: CHANGE_ME
       hostname: dhcp-edge
@@ -2093,6 +2121,14 @@ host_vars:
       hostname: utility
       ansible_port: 22
       ansible_user: ubuntu
+  # 2-4-1-NA (ADR-0150, ERA-00017-001 v02) is 2-4-3-200's N/S fabric with no
+  # E/W NIC. Aliased, not copied, so the two must not drift.
+  2-4-1-NA: *nc_2_4_3_200_3
+  2-2-1-NA: *nc_2_4_3_200_3
+  2-8-1-NA: *nc_2_4_3_200_3
+  # 2-2-3-400 (ERA-212, ERA-00017-001 v02) is 2-4-3-200's fabric with 2 GPUs
+  # per node. Aliased, not copied, so the two must not drift.
+  2-2-3-400: *nc_2_4_3_200_3
   2-8-5-200: &nc_2_8_5_200_3
     dhcp-edge:
       ansible_host: CHANGE_ME

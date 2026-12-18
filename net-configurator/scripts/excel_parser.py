@@ -22,7 +22,6 @@ Usage:
 
 import ipaddress
 import openpyxl
-import hashlib
 import re
 import shlex
 import sys
@@ -37,9 +36,9 @@ from utils import (
     is_switch,
     build_interface_map,
     build_nic_destinations,
-    plane_for_switch,
     loopbacks_sheet_name,
     normalize_oob_uplink_mode,
+    SWP_PORT_RE,
 )
 from oob_reserved import (AIR_MGMT_RESERVED_OCTETS, OOB_RESERVED_OCTETS,
                           AIR_MGMT_SVI_OCTET, EXT_STORAGE_FIRST_OCTET,
@@ -47,7 +46,7 @@ from oob_reserved import (AIR_MGMT_RESERVED_OCTETS, OOB_RESERVED_OCTETS,
 from infra_ip_allocation import (
     DHCP_OOB_PREFERRED_OFFSET, DHCP_POOL_PREFERRED_OFFSETS, UTILITY_PREFERRED_OFFSET,
     EXTERNAL_DHCP_PREFERRED_OFFSET, UTILITY_AIR_MGMT_PREFERRED_OFFSET,
-    allocate_infra_ips, dhcp_pool, infra_gateway, taken_addresses,
+    allocate_infra_ips, dhcp_pool, dhcp_ranges, infra_gateway, taken_addresses,
 )
 from gpu_ip_allocation import DUAL_PLANE_NICS_PER_NODE, GPU_HOST_START_OFFSET, gpu_host_ips
 import asn_allocation as asn_alloc
@@ -58,9 +57,10 @@ from inventory_defaults import (
     SERVERS_GROUP_VARS, SWITCHES_GROUP_VARS, arch_group_vars, air_vnode_host_vars)
 from intake_reader import column_map as _intake_column_map, header_row as _intake_header_row, \
     read_deployment as _intake_read_deployment
-from intake_derive import DerivationError, derive_convergence, derive_gpu_planes
+from intake_derive import ROLE_PLANE_RE, DerivationError, derive_convergence, derive_gpu_planes
 from intake_layout import host_row_groups as intake_host_row_groups
 import intake_to_legacy
+import port_disabled
 
 # RFC1123-ish: node name used as a host_vars filename + a bare INI hosts token.
 _INV_HOSTNAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
@@ -119,6 +119,29 @@ DEFAULT_DISABLED_INTERFACES = {
     '2-8-5-200': [50, 52, 60, 62, 64],
     '2-8-9-400': [54, 56, 58, 60, 62, 64],
 }
+
+
+def default_disabled_interfaces(arch, switch):
+    """DEFAULT_DISABLED_INTERFACES for `arch` as it reaches `switch`, with W2.
+
+    ADR-0143 (release owner, 2026-11-16, Q3(a)): warns in nc-v9.
+    TODO(nc-v10, ADR-0143 D7): reject instead, with this guidance.
+    """
+    ports = DEFAULT_DISABLED_INTERFACES.get(arch)
+    if ports is not None:
+        print(f"  ⚠️  {switch}: disabled_ports is blank, so ports {ports} are disabled "
+              f"from DEFAULT_DISABLED_INTERFACES['{arch}'] (deprecated, ADR-0143). "
+              "This is rejected in nc-v10: set Port Disabled = Yes on the Wiremap "
+              "rows for those ports instead.")
+    return ports
+
+
+# SPDX header of a generated YAML file. Built from parts so that REUSE does not
+# read it as this file's own license tag.
+GENERATED_SPDX_HEADER = (
+    "# SPDX-" "FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.\n"
+    "# SPDX-" "License-Identifier: MIT\n")
+
 
 # Loopback network base
 LOOPBACK_BASE = '172.16.176'
@@ -183,6 +206,42 @@ def ports_to_range_string(port_nums):
     for s, e in ranges:
         parts.append(f'swp{s}-{e}' if s != e else f'swp{s}')
     return ','.join(parts)
+
+
+def access_ports_excluding(access_ports, disabled_ports):
+    """Return the NVUE range ``access_ports`` minus the whole ports in ``disabled_ports``.
+
+    ``access_ports`` is an NVUE swp list such as ``swp1-48`` or
+    ``swp1-10,swp12``. Only whole-port names (``swpN``) in ``disabled_ports``
+    are removed; sub-ports and ports outside the range are ignored.
+    """
+    nums = set()
+    for tok in (access_ports or '').split(','):
+        m = re.fullmatch(r'swp(\d+)(?:-(\d+))?', tok.strip())
+        if m:
+            lo = int(m.group(1))
+            nums.update(range(lo, int(m.group(2) or lo) + 1))
+    for port in disabled_ports or ():
+        m = re.fullmatch(r'swp(\d+)', str(port).strip(), re.IGNORECASE)
+        if m:
+            nums.discard(int(m.group(1)))
+    return ports_to_range_string(nums)
+
+
+def _apply_oob_access_up(host_vars, disabled_ports):
+    """Set ``access_ports_up`` when Port Disabled removes ports from the access range.
+
+    The OOB template brings ``access_ports_up`` (else ``access_ports``) up, so a
+    disabled access port gets only ``link state down`` instead of an ``up`` that
+    the later ``down`` overrides. Unset when nothing changes; an empty string
+    when every access port is disabled, so the template emits no up line.
+    """
+    access = host_vars.get('access_ports')
+    if not access or not disabled_ports:
+        return
+    up = access_ports_excluding(access, disabled_ports)
+    if up != access:
+        host_vars['access_ports_up'] = up
 
 
 # generate_mac() imported from utils.py — shared with topology_generator.py
@@ -376,6 +435,15 @@ def extract_role_index(name):
     return int(m.group(1)) if m else None
 
 
+def _names_carry_numbers(names):
+    """True when every name ends in digits (core-01, rack-oob-su-01-02):
+    the shipped convention, numbered by name exactly as before #112.
+    A role-free rename (spine-a, roob-a) makes the whole group fall back
+    to workbook row order, so a rename never moves an address."""
+    names = list(names)
+    return bool(names) and all(extract_role_index(n) is not None for n in names)
+
+
 # --------------------------------------------------------------------------
 # Wire Map / Air_Only header-name-based column lookup
 # --------------------------------------------------------------------------
@@ -425,6 +493,7 @@ _WM_REQUIRED = frozenset({'system_name', 'nic_port', 'network_profile',
 # names are still accepted via the alias tuples below.
 _WM_HEADER_ALIASES = {
     'display_in_air':  ('display in air', 'display', 'air'),
+    'port_disabled':   ('port disabled',),
     'system_role':     ('function (a)', 'function(a)', 'a-side function',
                         'a side function',
                         'function', 'system role', 'role'),
@@ -1246,8 +1315,151 @@ def gpu_index_errors(vlan_names, index_origin=None,
     return errors
 
 
+def _physical_host_macs(nodes):
+    """Index real host reservations, checking the shared switch/host namespace."""
+    active = [n for n in nodes if n.get('name') and n.get('status', 'Active') == 'Active'
+              and n.get('enabled', True) is not False]
+    owners = {str(n['mac_address']).strip().lower(): n['name'] for n in active
+              if n.get('mgmt_ip') and n.get('mac_address')
+              and canonical_category(n.get('role'), n['name']) in CONFIG_GENERATING_FUNCTIONS}
+    macs = {}
+    for node in active:
+        name = node['name']
+        role = node.get('role') or name
+        if is_switch(role) or classify_host_role(role) in ('switch', 'infra'):
+            continue
+        mac = str(node.get('mac_address') or node.get('mac') or '').strip().lower()
+        if not mac or not node.get('mgmt_ip'):
+            continue
+        if (not re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', mac)
+                or mac == '00:00:00:00:00:00' or int(mac[:2], 16) & 1):
+            raise ValueError(f"{name} needs a nonzero unicast management MAC in xx:xx:xx:xx:xx:xx format")
+        if mac in owners:
+            raise ValueError(f"{name} and {owners[mac]} share management MAC {mac}. "
+                             "Use a unique MAC for each DHCP reservation.")
+        owners[mac] = name
+        macs[name] = mac
+    return macs
+
+
+# Routing tables the kernel owns: 0 is unspecified, 253 `default`, 254 `main`,
+# 255 `local` (ip-route(8)). A GPU NIC policy table must not be one of them.
+RESERVED_ROUTING_TABLES = (0, 253, 254, 255)
+
+# The VLAN `roles/oob-switch/templates/oob_nvue_cli.j2` hard-codes for the
+# bridge, VNI binding and SVI (`vlan 200`, `vlan200`). Multi-VLAN OOB is not
+# supported in this release (ERA-256, ADR-0184): validate-excel rejects any
+# OOB layout whose access VLAN differs from it.
+OOB_TEMPLATE_VLAN = 200
+
+
+def gpu_pbr_table(vlan_id, physical_plane=1, nic_index=0):
+    """GPU NIC policy-routing table: VLAN + (physical plane - 1) * 100 + NIC index.
+
+    The one formula build_devices() uses for every GPU mode with
+    `gpu_interfaces` (per-rail: plane 1, index 0; per-rail-per-plane: index 0;
+    dual-plane: the NIC's index within its plane). validate-excel checks the
+    tables it produces (gpu_routing_table_problems); tables are never
+    renumbered, so a collision is rejected rather than moved.
+    """
+    return (vlan_id or 0) + (physical_plane - 1) * 100 + nic_index
+
+
+def vlan_common_key(vlan):
+    """`common.<key>_vlan` key of a VLAN row ("CPU/In-Band" -> "cpu")."""
+    raw_name = vlan['name'].lower() if vlan['name'] else f"vlan{vlan['id']}"
+    return raw_name.split('/')[0].replace('-', '_').replace(' ', '_')
+
+
+def _vlan_of_address(ip, vlans):
+    try:
+        addr = ipaddress.ip_interface(str(ip)).ip
+    except ValueError:
+        return None
+    for vlan in vlans or []:
+        try:
+            if vlan.get('subnet') and addr in ipaddress.ip_network(str(vlan['subnet']), strict=False):
+                return vlan
+        except ValueError:
+            continue
+    return None
+
+
+def gpu_routing_table_problems(devices, vlans, cpu_vlan=None, single_plane_vlan=None):
+    """Policy-routing tables the server netplan renderers cannot use.
+
+    `devices` is build_devices() output. Each GPU NIC in `gpu_interfaces`
+    gets `from <ip>/32 lookup <table>` plus a default route via its own
+    gateway in that table (roles/nodes/templates/interfaces.j2,
+    air-deploy.py `_render_server_netplan`), so on one host every table must
+    be distinct, must not be a kernel table, and must not be bond0's table
+    (`cpu_vlan`, when the host has a bond0 address). A single-plane host
+    without `gpu_interfaces` renders its GPU policy into table
+    `single_plane_vlan` (`common.gpu_vlan`) on physical sites.
+
+    Returns one message per distinct problem; hosts sharing a problem are
+    named together.
+    """
+    found = {}
+
+    def nic(g):
+        vlan = _vlan_of_address(g.get('ip'), vlans)
+        vid = vlan.get('id') if vlan else '?'
+        return f"{g.get('iface')} (VLAN {vid}, gateway {g.get('gateway')})"
+
+    for host in sorted(devices or {}):
+        dev = devices[host] or {}
+        by_table = {}
+        for g in dev.get('gpu_interfaces') or []:
+            by_table.setdefault(g.get('table'), []).append(g)
+        for table, nics in sorted(by_table.items(), key=lambda kv: str(kv[0])):
+            names = ' and '.join(nic(g) for g in nics)
+            if table in RESERVED_ROUTING_TABLES:
+                msg = (f"GPU routing table {table} is a kernel table "
+                       f"(0 unspec, 253 default, 254 main, 255 local); used by {names}")
+            elif cpu_vlan is not None and dev.get('bond_ip') and table == cpu_vlan:
+                msg = (f"GPU routing table {table} is also bond0's table "
+                       f"(CPU VLAN {cpu_vlan}); used by {names}")
+            elif len(nics) > 1:
+                msg = (f"GPU routing table {table} is shared by {names}; "
+                       f"a table can hold one default route, so these NICs "
+                       f"cannot each route via their own gateway")
+            else:
+                continue
+            found.setdefault(msg, []).append(host)
+    problems = []
+    for msg, hosts in found.items():
+        more = f" (and {len(hosts) - 1} more host(s))" if len(hosts) > 1 else ""
+        problems.append(f"{hosts[0]}{more}: {msg}")
+    if single_plane_vlan in RESERVED_ROUTING_TABLES:
+        problems.append(
+            f"single-plane GPU VLAN {single_plane_vlan} is used as GPU routing "
+            f"table {single_plane_vlan}, a kernel table "
+            f"(0 unspec, 253 default, 254 main, 255 local)")
+    return problems
+
+
+def oob_access_vlan(node, vlans):
+    """The access VLAN an OOB switch's host ports render in (`oob_access_vlan`).
+
+    The switch's own `OOB VLAN` cell, else the first VLAN named OOB*, else
+    OOB_TEMPLATE_VLAN. `oob_vni` follows the same VLAN.
+    """
+    raw = str(node.get('oob_vlan', '') or '').strip()
+    vid = None
+    if raw:
+        try:
+            vid = int(float(raw))
+        except (TypeError, ValueError):
+            vid = None
+    if vid is None:
+        vid = next((v['id'] for v in vlans or []
+                    if (v.get('name') or '').upper().startswith('OOB')), OOB_TEMPLATE_VLAN)
+    return int(vid)
+
+
 def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vlan_mode='single',
-                  declared_ips=None):
+                  declared_ips=None, *, deploy_in_air=True):
     """Build the devices dict for dnsmasq DHCP reservations and server netplan config.
 
     ``declared_ips`` is `_parse_intake_host_declarations()` output: data-plane
@@ -1257,7 +1469,7 @@ def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vl
     DeclaredIpError naming the offending Host Data rows.
 
     Generates:
-      - eth0_ip + mac for ALL non-switch hosts (for DHCP reservations)
+      - eth0_ip for hosts and an optional mac for DHCP reservations
       - Data-plane IPs for known roles:
         - compute: bond_ip (CPU subnet), gpu_ip1/gpu_ip2 (GPU subnet)
         - storage: bond_ip1/bond_ip2 (storage subnet)
@@ -1270,11 +1482,12 @@ def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vl
     compatibility but is NOT used here to derive eth0_ip — an earlier design
     derived the IP from the OOB switch's subnet; the live code does not.
 
-    MACs are auto-generated deterministically (matching topology_generator.py)
-    unless already present in the Excel Nodes tab.
+    Air reservations match topology_generator.py. Physical reservations
+    require a management MAC and IP from Host Data.
 
     Args:
-        nodes: list of node dicts from parse_nodes() [{name, mac, mgmt_ip, ...}]
+        deploy_in_air: use the Air topology's generated management MACs.
+        nodes: list of node dicts from parse_nodes() [{name, mac_address, mgmt_ip, ...}]
         vlans: list of vlan dicts from parse_vlans() [{id, name, subnet, ...}]
         node_oob_mapping: dict {node_name: oob_switch_name} from Wire Map
         wiremap_rows: list of dicts from _build_wiremap_row_list() for interface mapping
@@ -1288,7 +1501,11 @@ def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vl
               profiles). See ADR-0044.
     """
     devices = {}
+    physical_macs = {} if deploy_in_air else _physical_host_macs(nodes)
     node_oob_mapping = node_oob_mapping or {}
+    # Each node's canonical role: its Function, or its hostname when the
+    # Function is blank (parse_nodes(); ADR-0057, ADR-0104).
+    node_category = {n.get('name'): n.get('category') for n in nodes}
 
     # Build subnet lookup by VLAN name (lowercase), with normalized aliases
     subnet_map = {}
@@ -1355,7 +1572,7 @@ def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vl
                     # The offset counts from the PHYSICAL plane, so it stays
                     # 0/100 whichever origin the workbook uses — a logical
                     # plane 0 fed in raw would shift the table down by 100.
-                    'table': (vlan.get('id') or 0) + (physical_plane - 1) * 100,
+                    'table': gpu_pbr_table(vlan.get('id'), physical_plane),
                 }
 
             # Per-rail capture: 'gpu_rail1' -> rail='rail1'
@@ -1369,7 +1586,7 @@ def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vl
                     'vlan_id': vlan.get('id'),
                     # PBR table = VLAN ID (each rail has its own VLAN ID, so
                     # tables are inherently unique — no offset needed).
-                    'table': vlan.get('id') or 0,
+                    'table': gpu_pbr_table(vlan.get('id')),
                     'rail_index': int(m_rail.group(1)),
                 }
 
@@ -1391,7 +1608,7 @@ def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vl
                     # the dual-plane VLAN 900 convention extended). Offset
                     # counts from the physical plane so logical plane 0 adds
                     # 0 rather than subtracting a stride.
-                    'table': (vlan.get('id') or 0) + (rp_physical_plane - 1) * 100,
+                    'table': gpu_pbr_table(vlan.get('id'), rp_physical_plane),
                     'rail_index': int(m_rp.group(1)),
                     'plane_index': int(m_rp.group(2)),
                 }
@@ -1458,15 +1675,17 @@ def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vl
         if role in ('switch', 'infra'):
             continue
 
-        # MAC: use Excel value if present, otherwise auto-generate
-        mac = node.get('mac') or generate_mac(name, "eth0")
+        if deploy_in_air:
+            mac = node.get('mac') or generate_mac(name, "eth0")
+        else:
+            mac = physical_macs.get(name)
 
         # eth0_ip: always use Nodes tab mgmt_ip as the authoritative source
         eth0_ip = node.get('mgmt_ip', '')
 
         entry = {
             'eth0_ip': eth0_ip,
-            'mac': mac,
+            **({'mac': mac} if mac else {}),
             # Excel `Function` is the source of truth for what a device IS
             # (docs/ROLES.md); the hostname is the operator's to choose. Carried
             # into devices so the Air Node-Instruction renderer can dispatch on
@@ -1484,7 +1703,9 @@ def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vl
                 entry['interfaces'] = iface_map
 
         # Compute data-plane IPs based on role
-        if role == 'compute' and cpu_base and gpu_base:
+        # CPU/N-S bond_ip needs only the CPU subnet: an inference-only (ADR-0150)
+        # inventory has no GPU subnet but still bonds every compute node N/S.
+        if role == 'compute' and cpu_base:
             idx = role_index['compute']
 
             if gpu_vlan_mode == 'per_rail_per_plane' and gpu_rail_planes and wiremap_rows:
@@ -1581,10 +1802,12 @@ def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vl
                 if gpu_interfaces:
                     entry['gpu_interfaces'] = gpu_interfaces
             elif gpu_planes and wiremap_rows:
-                # Dual-plane: pick each GPU NIC's IP from the plane its
-                # Wire Map destination belongs to. plane_for_switch() reads
-                # the PHYSICAL ordinal out of the hostname ('gsl-plane2-01' ->
-                # 'plane2'), which is why gpu_planes above is keyed physically.
+                # Dual-plane: pick each GPU NIC's IP from the plane of the
+                # leaf it is cabled to. That plane is the PHYSICAL ordinal in
+                # the leaf's Function ('gsl-plane2' / 'gl-plane2' -> 'plane2'),
+                # which is why gpu_planes above is keyed physically. A switch
+                # absent from the Nodes tab has no Function: its hostname
+                # decides, as for a blank Function.
                 gpu_ifaces_in_order = iface_map.get('gpu', [])
                 # bond_ip is on the CPU /24. In dual-plane mode GPU IPs come
                 # from per-plane /20s (not the CPU /24), so bond_ip stride is
@@ -1601,10 +1824,21 @@ def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vl
                 plane_seen = {}  # plane -> nic count assigned within this node
                 for nic in gpu_ifaces_in_order:
                     dst_switch = nic_dests.get(nic, {}).get('dst_switch', '')
-                    plane = plane_for_switch(dst_switch)
-                    if not plane or plane not in gpu_planes:
-                        continue
-                    plane_info = gpu_planes[plane]
+                    leaf_role = (node_category.get(dst_switch)
+                                 or canonical_category(None, dst_switch) or '')
+                    m_plane = ROLE_PLANE_RE.match(leaf_role)
+                    if not m_plane:
+                        raise ValueError(
+                            f"{name}: GPU NIC {nic} is cabled to "
+                            f"{dst_switch or 'no switch'} (Function "
+                            f"{leaf_role or 'unknown'}), which is not a GPU "
+                            f"leaf of a plane (gsl-plane<N> / gl-plane<N>)")
+                    plane = f"plane{m_plane.group(1)}"
+                    plane_info = gpu_planes.get(plane)
+                    if not plane_info:
+                        raise ValueError(
+                            f"{name}: GPU NIC {nic} on {dst_switch} is in "
+                            f"{plane}, which has no GPU subnet in Network Data")
                     nic_idx_in_plane = plane_seen.get(plane, 0)
                     # DUAL_PLANE_NICS_PER_NODE of headroom per node per plane,
                     # allocated as one atomic block so a node cannot receive
@@ -1655,20 +1889,21 @@ def build_devices(nodes, vlans, node_oob_mapping=None, wiremap_rows=None, gpu_vl
                                             total=role_total['compute'])
                 if _bond:
                     entry['bond_ip'] = _bond[0]
-                # One GPU IP per GPU interface, on the GPU subnet.
-                # Was `_dataplane_host_ips(..., 201, gpu_count)` with no
-                # `total=`, so its repack path never engaged: it returned None
-                # and the node was written with NO gpu_ips at all.
-                try:
-                    gpu_ips = gpu_host_ips(subnet_map.get('gpu'), idx, gpu_count)
-                except ValueError as exc:
-                    raise ValueError(f"{name}: GPU addresses: {exc}") from exc
-                # gpu_count is floored at 2 above and gpu_host_ips is atomic,
-                # so this list is never empty — no presence guard needed.
-                entry['gpu_ips'] = gpu_ips
-                # Backward compatibility
-                entry['gpu_ip1'] = gpu_ips[0]
-                entry['gpu_ip2'] = gpu_ips[1]
+                if gpu_base:
+                    # One GPU IP per GPU interface, on the GPU subnet.
+                    # Was `_dataplane_host_ips(..., 201, gpu_count)` with no
+                    # `total=`, so its repack path never engaged: it returned None
+                    # and the node was written with NO gpu_ips at all.
+                    try:
+                        gpu_ips = gpu_host_ips(subnet_map.get('gpu'), idx, gpu_count)
+                    except ValueError as exc:
+                        raise ValueError(f"{name}: GPU addresses: {exc}") from exc
+                    # gpu_count is floored at 2 above and gpu_host_ips is atomic,
+                    # so this list is never empty — no presence guard needed.
+                    entry['gpu_ips'] = gpu_ips
+                    # Backward compatibility
+                    entry['gpu_ip1'] = gpu_ips[0]
+                    entry['gpu_ip2'] = gpu_ips[1]
             role_index['compute'] += 1
 
         elif role == 'storage' and storage_base:
@@ -2010,11 +2245,16 @@ _ROLE_HW = {
 # validate_excel guards the Settings sheet only; Port Profiles cells are not
 # covered by it, and this column is one of two that reach the config verbatim
 # (the other, Speed, is regex-validated below for the same reason).
-_VALID_AUTO_NEGOTIATE = frozenset({'on', 'off', 'enabled', 'disabled'})
+# NVUE 5.18.3 takes only `enabled`/`disabled` and rejects `off` with
+# "'off' is not one of ['enabled', 'disabled']" (ERA-202 Air), so the
+# accepted workbook aliases `on`/`off` are mapped, never passed through.
+_AUTO_NEGOTIATE_NVUE = {'on': 'enabled', 'enabled': 'enabled',
+                        'off': 'disabled', 'disabled': 'disabled'}
+_VALID_AUTO_NEGOTIATE = frozenset(_AUTO_NEGOTIATE_NVUE)
 
 
 def _validated_auto_negotiate(value, profile_name):
-    """Return a whitelisted `link auto-negotiate` value, or None.
+    """Return the NVUE `link auto-negotiate` value for a cell, or None.
 
     Refuses anything not in _VALID_AUTO_NEGOTIATE. A value like
     `disabled; touch /tmp/x` would otherwise render as
@@ -2024,8 +2264,8 @@ def _validated_auto_negotiate(value, profile_name):
     if value in (None, ''):
         return None
     text = str(value).strip().lower()
-    if text in _VALID_AUTO_NEGOTIATE:
-        return text
+    if text in _AUTO_NEGOTIATE_NVUE:
+        return _AUTO_NEGOTIATE_NVUE[text]
     print(f"  ⚠️  Port Profiles: profile '{profile_name}' has an unrecognised "
           f"Auto-Negotiate value {str(value).strip()!r} — expected one of "
           f"{', '.join(sorted(_VALID_AUTO_NEGOTIATE))}. Ignoring.",
@@ -2132,14 +2372,16 @@ def _normalize_oob_uplink_mode(settings):
 
 
 def _expand_subport_names(iface_def):
-    """Expand an iface_def into a sorted list of sub-port names."""
+    """Expand an iface_def into interface names: swpN for a whole (Breakout 1)
+    port, which has no sub-ports, else swpNsM. Mirrors core_nvue_cli.j2's
+    expand_subports."""
     names = []
     port_overrides = iface_def.get('port_overrides', {}) if iface_def else {}
     for port in iface_def.get('ports', []):
         breakout = port_overrides.get(port, {}).get('breakout', iface_def['breakout'])
         subports = port_overrides.get(port, {}).get('subports', range(breakout))
         for sub in subports:
-            names.append(f"swp{port}s{sub}")
+            names.append(f"swp{port}" if breakout == 1 else f"swp{port}s{sub}")
     return names
 
 
@@ -2307,6 +2549,23 @@ def _sync_edge_vrf_neighbors(core_vars):
                 neighbor['interfaces'] = list(edge_subports)
 
 
+def _first_switch_of_kind(nodes_function_map, categories):
+    """{category: {hostname}} -- the switch whose wiremap rows describe the
+    whole pair. The ``-01`` member when one hostname carries index 1 (the
+    historical rule); otherwise the first row of that Function, so renamed
+    switches (``dc1-core-a``) are still found (issue #112). A category absent
+    from the map keeps the hostname rule at the call site."""
+    by_cat = defaultdict(list)
+    for name, cat in (nodes_function_map or {}).items():
+        if cat in categories:
+            by_cat[cat].append(name)
+    out = {}
+    for cat, names in by_cat.items():
+        ones = [n for n in names if extract_role_index(n) == 1]
+        out[cat] = {ones[0]} if len(ones) == 1 else {names[0]}
+    return out
+
+
 def parse_core_port_config(ws_wiremap, ws_vlans_profiles, nodes_function_map=None,
                            vlans=None, oob_uplink_mode='l3'):
     """Derive core switch port configuration from the Wire Map sheet.
@@ -2368,6 +2627,30 @@ def parse_core_port_config(ws_wiremap, ws_vlans_profiles, nodes_function_map=Non
     #   5=Untagged VLAN, 6=VRF, 7=LACP Bypass, 8=Port Speed
     profile_config = {}   # profile_name -> {mode, native, allowed, untagged, vrf, lacp_bypass}
     in_profiles_section = False
+    _BRIDGED_PORT_MODES = {'access', 'trunk', 'hybrid', 'l2'}
+
+    def _profile_vlan_id(value, profile, column):
+        # ERA-210 / ADR-0154: Native/Access and Untagged hold one whole VLAN
+        # number. A numeric cell keeps its type (an integral float becomes an
+        # int); a text cell must be digits. Anything else would render as
+        # `access 300.0` or stop generate with a traceback.
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.strip().isdigit():
+            return value.strip()
+        try:
+            whole = float(value)
+            fix = f"Enter {int(whole)}." if whole.is_integer() else None
+        except (TypeError, ValueError):
+            fix = None
+        raise SystemExit(
+            f"❌ Port Profiles: {column} {value!r} of profile '{profile}' is "
+            f"not a whole VLAN number. "
+            f"{fix or 'Enter one VLAN number as digits, e.g. 300.'}")
     for row in range(1, ws_vlans_profiles.max_row + 1):
         cell_val = ws_vlans_profiles.cell(row, 1).value
         if isinstance(cell_val, str) and cell_val.strip() == 'Port Profiles':
@@ -2384,6 +2667,23 @@ def parse_core_port_config(ws_wiremap, ws_vlans_profiles, nodes_function_map=Non
         native = ws_vlans_profiles.cell(row, 3).value
         allowed = ws_vlans_profiles.cell(row, 4).value
         untagged = ws_vlans_profiles.cell(row, 5).value
+        # Rows of the sections stacked below Port Profiles also reach this
+        # loop; only a row with a real Port Mode is a profile. An L3 port is
+        # unbridged and ignores its VLAN fields.
+        is_bridged = str(mode).strip().lower() in _BRIDGED_PORT_MODES
+        if is_bridged:
+            native = _profile_vlan_id(native, name, 'Native/Access VLAN')
+            untagged = _profile_vlan_id(untagged, name, 'Untagged VLAN')
+        # ERA-210 / ADR-0154: Allowed VLANs makes the profile a trunk, and a
+        # trunk carries exactly one untagged VLAN. Without one the VLAN list
+        # would be rendered as `access <list>`.
+        if is_bridged and str(allowed or '').strip() \
+                and native is None and untagged is None:
+            raise SystemExit(
+                f"❌ Port Profiles: profile '{name}' lists Allowed VLANs "
+                f"{str(allowed).strip()!r} but has no Native/Access VLAN and no "
+                f"Untagged VLAN. Enter the trunk's untagged VLAN in "
+                f"Native/Access VLAN, or in Untagged VLAN.")
         vrf = ws_vlans_profiles.cell(row, 6).value
         lacp_bypass_val = ws_vlans_profiles.cell(row, 7).value
         # Column 8 is Speed — the per-sub-port link rate (lanes x 100G on the
@@ -2453,6 +2753,7 @@ def parse_core_port_config(ws_wiremap, ws_vlans_profiles, nodes_function_map=Non
     # role_core_entries also accepts switch-owned direct-interface rows that
     # arrive with the external peer on side A and the core/CSL switch on side B.
     role_core_entries = defaultdict(list)  # role_type→[(base, sub, sw_role)]
+    first_of_kind = _first_switch_of_kind(nodes_function_map, ('core', 'csl', 'cl'))
     disabled_ports = []
 
     wm_col_map = build_wiremap_column_map(ws_wiremap, sheet_kind='wiremap')
@@ -2484,7 +2785,9 @@ def parse_core_port_config(ws_wiremap, ws_vlans_profiles, nodes_function_map=Non
         # identical in shape, so we treat the first csl the same way as
         # the first core. Detect "first-of-its-kind" via index extraction so
         # hostname-as-role legacy AND canonical-with-arbitrary-name both work.
-        if sys_cat in ('core', 'csl', 'cl') and extract_role_index(sys_name) == 1:
+        if sys_cat in ('core', 'csl', 'cl') and (
+                sys_name in first_of_kind[sys_cat] if sys_cat in first_of_kind
+                else extract_role_index(sys_name) == 1):
             # Core/CSL is the "system" side — nic_port is the switch's own port
             prof_lower = net_prof.lower()
             if 'disabled' in prof_lower or 'neighbor' in prof_lower:
@@ -2494,9 +2797,12 @@ def parse_core_port_config(ws_wiremap, ws_vlans_profiles, nodes_function_map=Non
             elif 'unused' in prof_lower or 'usused' in prof_lower:
                 pass  # intentionally unused sub-ports — skip
             else:
-                m = re.match(r'^swp(\d+)s(\d+)$', nic_port)
+                # swpN is a whole (Breakout 1) port: sub-port 0, like the
+                # direct-L3 path below (ERA-197).
+                m = re.match(r'^swp(\d+)(?:s(\d+))?$', nic_port)
                 if m:
-                    core_ports[net_prof].append((int(m.group(1)), int(m.group(2)), sw_role))
+                    core_ports[net_prof].append(
+                        (int(m.group(1)), int(m.group(2) or 0), sw_role))
 
         elif sys_cat not in ('core', 'csl', 'cl') and sw_cat in ('core', 'csl', 'cl'):
             # Node/server connecting to core OR csl switch. L3 uplink profiles
@@ -2810,17 +3116,28 @@ def parse_core_port_config(ws_wiremap, ws_vlans_profiles, nodes_function_map=Non
                     s_lanes = existing_role['lanes']
                     s_speed = existing_role.get('speed') or s_speed
                     break
+        # ERA-202: read Allowed/Untagged VLANs as the node path does, so a
+        # Trunk renders the same whichever side of the Wiremap the switch is on.
+        s_native = s_prof.get('native')
+        s_allowed = [v.strip() for v in str(s_prof.get('allowed') or '').split(',')
+                     if v.strip()]
         network_roles['storage'] = {
             'ports': s_base_ports,
             'breakout': s_breakout,
             'lanes': s_lanes,
-            'vlan': s_prof.get('native'),
+            'vlan': ','.join(s_allowed) if s_allowed else s_native,
             'lacp_bypass': s_prof.get('lacp_bypass', False),
             'port_overrides': _port_overrides(s_port_data, s_breakout),
             'bond_overrides': {},
         }
+        if s_prof.get('untagged'):
+            network_roles['storage']['vlan_untagged'] = int(s_prof['untagged'])
+        elif s_allowed and s_native:
+            network_roles['storage']['vlan_untagged'] = int(s_native)
         if s_speed:
             network_roles['storage']['speed'] = s_speed
+        if s_prof.get('auto_negotiate'):
+            network_roles['storage']['auto_negotiate'] = s_prof['auto_negotiate']
 
     result = {
         'network_roles': network_roles,
@@ -2895,17 +3212,8 @@ def parse_core_port_config(ws_wiremap, ws_vlans_profiles, nodes_function_map=Non
     return result
 
 
-def segment_esi_for_node(node_name):
-    """Globally-unique EVPN-MH segment local-id for a multihomed endpoint.
-
-    On the dedicated multi-leaf N/S tier (cl/cs), the
-    ESI is derived from the ENDPOINT identity — not the switch port — so a
-    multihomed node carries the same ESI on every leaf that homes it (port-based
-    `port*10+sub` would mismatch across leaves and collide across leaf-pairs).
-    The shared `es-sys-mac` (group var `mh_mac`) plus this per-node local-id form
-    the Type-3 ESI. Distinct numeric bands per endpoint class avoid collisions;
-    all values stay well within NVUE's local-id range (1..16777215).
-    """
+def _named_segment_esi(node_name):
+    """Historical local-id from a shipped endpoint name, or None."""
     n = (node_name or '').strip().lower()
     m = re.match(r'su-(\d+)-node-(\d+)', n)
     if m:
@@ -2920,8 +3228,127 @@ def segment_esi_for_node(node_name):
     m = re.match(r'gpu-(\d+)', n)   # flat gpu-NN naming fallback
     if m:
         return 100000 + int(m.group(1))
-    # Last-resort stable mapping for any other endpoint name.
-    return 700000 + (int(hashlib.sha1(n.encode(), usedforsecurity=False).hexdigest(), 16) % 90000)
+    return None
+
+
+def segment_esi_for_node(node_name, role=None):
+    """Globally-unique EVPN-MH segment local-id for a multihomed endpoint.
+
+    On the dedicated multi-leaf N/S tier (cl/cs), the
+    ESI is derived from the ENDPOINT identity — not the switch port — so a
+    multihomed node carries the same ESI on every leaf that homes it (port-based
+    `port*10+sub` would mismatch across leaves and collide across leaf-pairs).
+    The shared `es-sys-mac` (group var `mh_mac`) plus this per-node local-id form
+    the Type-3 ESI. Distinct numeric bands per endpoint class avoid collisions;
+    all values stay well within NVUE's local-id range (1..16777215).
+
+    Single-endpoint form of `assign_segment_esis`, kept for tests and
+    standalone callers; the generator assigns all endpoints together.
+    """
+    return assign_segment_esis([node_name], {node_name: role} if role else None)[node_name]
+
+
+_ESI_BAND_BY_ROLE = {'storage': 900000, 'support': 800000}
+
+
+def assign_segment_esis(endpoints, roles=None):
+    """{endpoint: EVPN-MH local-id}, unique across ``endpoints``.
+
+    A name in the shipped convention keeps its historical id unless an
+    earlier endpoint already holds it (`storage-01-a` and `storage-01-b` both
+    match `storage-01`). Any other name -- a renamed host, or the later of
+    two such matches -- takes the next free id in its Function's band, in
+    workbook order. The old fallback
+    hashed the name into 90000 slots, so a few hundred renamed servers could
+    collide and FRR rejects a duplicate ESI (issue #112).
+    """
+    roles = roles or {}
+    out, renamed, used = {}, [], set()
+    for name in endpoints:
+        esi = _named_segment_esi((name or '').strip().lower())
+        if esi is None or esi in used:
+            renamed.append(name)
+        else:
+            out[name] = esi
+            used.add(esi)
+    for name in renamed:
+        esi = _ESI_BAND_BY_ROLE.get(roles.get(name), 700000) + 1
+        while esi in used:
+            esi += 1
+        out[name] = esi
+        used.add(esi)
+    return out
+
+
+def _storage_multihoming_text(settings):
+    """The toggle cell as lower-case text; '' when missing or whitespace.
+    A numeric or boolean cell reads like its text (0 -> '0', True -> 'true')."""
+    value = (settings or {}).get('storage_multihoming_enabled')
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (int, float)):
+        return str(int(value)) if value in (0, 1) else str(value)
+    return '' if value is None else str(value).strip().lower()
+
+
+def storage_multihoming_set(settings):
+    """ADR-0125: True when the Deployment sheet gives the toggle a value."""
+    return _storage_multihoming_text(settings) != ''
+
+
+def storage_multihoming_enabled(settings):
+    """ADR-0125: the global Deployment toggle. Missing or blank keeps the
+    legacy EVPN-MH behaviour; only an explicit No (or 0/false) turns it off."""
+    text = _storage_multihoming_text(settings)
+    return text in ('', 'yes', 'true', '1')
+
+
+def build_single_homed_storage_roles(network_roles, storage_subports_per_switch,
+                                     nodes_function_map, skip=()):
+    """ADR-0125, storage EVPN-MH off: {switch: network_roles} for each switch
+    that receives the shared group `network_roles` (core/csl/cl), with the L2
+    storage role narrowed to the sub-ports THAT switch cables on a storage
+    profile (`get_storage_subports_per_switch`). The group role is the union across the pair, so without this a
+    switch would configure a leg authored only on its peer, and a port that
+    would have been the second leg could not carry anything else.
+    Switches in `skip` already have per-switch roles (dedicated N/S tier).
+    """
+    storage = (network_roles or {}).get('storage')
+    if not storage:
+        return {}
+    nodes_function_map = nodes_function_map or {}
+    breakout = storage.get('breakout') or 4
+    overrides = storage.get('port_overrides') or {}
+    result = {}
+    for sw, func in nodes_function_map.items():
+        if sw in skip or canonical_category(func, sw) not in ('core', 'csl', 'cl'):
+            continue
+        authored = (storage_subports_per_switch or {}).get(sw, set())
+        subs = defaultdict(list)
+        for port in storage.get('ports', []):
+            pb = overrides.get(port, {}).get('breakout', breakout)
+            for sub in overrides.get(port, {}).get('subports', range(pb)):
+                if (port, sub) in authored:
+                    subs[port].append(sub)
+        roles = {}
+        for name, role in network_roles.items():
+            if name != 'storage':
+                roles[name] = role
+            elif subs:
+                narrowed = dict(role)
+                narrowed['ports'] = sorted(subs)
+                narrowed['port_overrides'] = {}
+                for port, active in subs.items():
+                    ov = {k: v for k, v in overrides.get(port, {}).items()
+                          if k != 'subports'}
+                    if active != list(range(ov.get('breakout', breakout))):
+                        ov['subports'] = active
+                    if ov:
+                        narrowed['port_overrides'][port] = ov
+                narrowed['bond_overrides'] = {}
+                roles[name] = narrowed
+        result[sw] = roles
+    return result
 
 
 def build_per_switch_server_roles(ws_wiremap, aggregated_network_roles,
@@ -2993,7 +3420,11 @@ def build_per_switch_server_roles(ws_wiremap, aggregated_network_roles,
         # *prefixed* forms to 'csl'), silently skipping every leaf and stranding
         # them on the shared group-union network_roles → phantom bonds on
         # uncabled ports → ifreload rollback.
-        if canonical_category(sw_name) != 'csl':
+        # Function first (issue #112): a renamed leaf (dc1-leaf-a) keeps its
+        # bonds; the hostname rule only covers rows with no Function.
+        _sw_cat = (nodes_function_map or {}).get(sw_name)
+        if (_sw_cat not in ('csl', 'cl') if _sw_cat
+                else canonical_category(sw_name) != 'csl'):
             continue
         rt = _classify_node_profile(net_prof)
         if rt not in ('cpu', 'storage', 'support'):
@@ -3004,6 +3435,11 @@ def build_per_switch_server_roles(ws_wiremap, aggregated_network_roles,
         base, sub = int(m.group(1)), int(m.group(2))
         per_switch[sw_name][rt][base][sub] = (sys_name, nic_num, slot_num)
 
+    cabled = {node for roles in per_switch.values() for ports in roles.values()
+              for submap in ports.values() for node, _n, _s in submap.values()}
+    order = [n for n in (nodes_function_map or {}) if n in cabled]
+    esi_by_node = assign_segment_esis(
+        order + sorted(cabled - set(order)), nodes_function_map)
     result = {}
     for sw, roles in per_switch.items():
         slots_by_node = defaultdict(set)
@@ -3056,7 +3492,7 @@ def build_per_switch_server_roles(ws_wiremap, aggregated_network_roles,
                     #    and later slots receive stable, distinct offsets.
                     bond_idx = slot_indices[node][slot_num] if slot_num is not None else (nic_num - 1) // 2
                     bond_overrides[f'bond{base}s{sub}'] = {
-                        'segment_id': segment_esi_for_node(node) + bond_idx * 1_000_000,
+                        'segment_id': esi_by_node[node] + bond_idx * 1_000_000,
                     }
             role_cfg = dict(meta)            # copy uniform role metadata
             role_cfg['ports'] = base_ports
@@ -3094,7 +3530,7 @@ def build_per_switch_direct_interfaces(
 
     target_switches = {
         name for name in nodes_function_map
-        if canonical_category(name) in ('core', 'csl')
+        if (nodes_function_map[name] or canonical_category(name)) in ('core', 'csl', 'cl')
     }
     per_switch = {
         switch: {
@@ -3561,6 +3997,22 @@ def parse_settings(ws):
             key_clean = key.lower().replace(' ', '_').replace('-', '_')
             settings[key_clean] = value
     return settings
+
+
+def _with_leaf_version(vars_: dict, versions: dict) -> dict:
+    """Give a CSL/CL group the workbook's `csl` Cumulus version (ERA-249).
+
+    csl.yml and cl.yml start as copies of core.yml, so they carried core's
+    `cumulus_target_version`. CL classifies as the csl family (`_classify_node`),
+    so both read the `csl` row. With no `csl` row the key is dropped rather than
+    inheriting core's, so no version-gated command is rendered on a guess.
+    """
+    leaf = resolve_role_version(versions, 'csl')
+    if leaf:
+        vars_['cumulus_target_version'] = leaf
+    else:
+        vars_.pop('cumulus_target_version', None)
+    return vars_
 
 
 def resolve_role_version(versions: dict, role: str) -> str | None:
@@ -4105,6 +4557,46 @@ def get_storage_uplink_ports_per_switch(ws_wiremap, l3_storage_profiles,
     return dict(per_switch)
 
 
+def get_storage_subports_per_switch(ws_wiremap, l3_storage_profiles,
+                                    nodes_function_map=None,
+                                    disabled_names=None):
+    """ADR-0125: {switch: {(base, sub)}} for Wire Map rows that put a core/
+    csl/cl port on an L2 storage profile. The profile selects the leg, as
+    it selects the storage role in `parse_core_port_config`; the peer's
+    Host Data Function does not. A bare `swpN` is (N, 0).
+    """
+    nodes_function_map = nodes_function_map or {}
+    l3_storage_profiles = l3_storage_profiles or set()
+    rows = _build_wiremap_row_list(ws_wiremap, None,
+                                    nodes_function_map=nodes_function_map,
+                                    disabled_names=disabled_names)
+    fabric = ('core', 'csl', 'cl')
+    port_re = re.compile(r'^swp(\d+)(?:s(\d+))?$')
+    per_switch = defaultdict(set)
+    for r in rows:
+        prof = (r.get('net_profile') or '').strip()
+        if not prof or prof in l3_storage_profiles:
+            continue
+        a_name, b_name = r.get('system_name') or '', r.get('switch_name') or ''
+        a_role = r.get('system_role') or nodes_function_map.get(a_name, '')
+        b_role = r.get('switch_role') or nodes_function_map.get(b_name, '')
+        a_cat, b_cat = canonical_category(a_role, a_name), canonical_category(b_role, b_name)
+        if b_cat in fabric and a_cat not in fabric:
+            if _classify_node_profile(prof) != 'storage':
+                continue
+            switch, port = b_name, r.get('switch_port')
+        elif a_cat in fabric and b_cat not in fabric:
+            if _classify_core_profile(prof, [b_role, b_name],
+                                      l3_storage_profiles) != 'storage':
+                continue
+            switch, port = a_name, r.get('nic_port')
+        else:
+            continue
+        m = port_re.match(port or '')
+        if m:
+            per_switch[switch].add((int(m.group(1)), int(m.group(2) or 0)))
+    return dict(per_switch)
+
 def get_bond_descriptions_per_switch(ws_wiremap, nodes_function_map=None,
                                        disabled_names=None, known_node_names=None):
     """Build {switch_name: {bond_name: peer_node_name}} from Wire Map.
@@ -4587,6 +5079,33 @@ def _svi_switch_ip(subnet, gateway, core_num):
     # More switches than usable hosts (not expected for real mgmt subnets) —
     # wrap rather than crash; the result is still inside the subnet.
     return hosts[idx % len(hosts)] if hosts else str(net.network_address)
+
+
+def _aggregate_plane_svi(vlans, plane_num, leaf_num):
+    """(``vlan900_ip``, ``vlan900_vrr``) for one leaf of an aggregate GPU plane.
+
+    ``plane_num`` is the PHYSICAL plane and ``leaf_num`` the 1-based leaf index
+    within it. Both addresses come from the plane's ``gpu_plane{N}`` Network
+    Data row -- the row hosts and the plane group_vars already use -- so the
+    leaves' anycast gateway is the one the hosts route to (ERA-216). Each leaf
+    gets a distinct in-subnet address that skips the gateway; for the shipped
+    ``192.168.0.0/20`` / ``192.168.16.0/20`` rows this is the legacy
+    ``.<1 + leaf_num>`` / ``.1`` pair. A plane with no aggregate row
+    (per-rail modes, whose SVIs come from the rail rows) keeps that legacy
+    fallback.
+    """
+    origin = gpu_index_origin(v.get('name') for v in vlans)
+    row_name = f"gpu_plane{logical_gpu_plane(plane_num, origin)}"
+    row = next((v for v in vlans
+                if str(v.get('name') or '').strip().lower() == row_name
+                and v.get('subnet')), None)
+    if row is None:
+        base = 0 if plane_num == 1 else 16
+        return f"192.168.{base}.{1 + leaf_num}/20", f"192.168.{base}.1/20"
+    subnet, gateway = row['subnet'], row.get('gateway')
+    prefix = ipaddress.ip_network(subnet, strict=False).prefixlen
+    return (f"{_svi_switch_ip(subnet, gateway, leaf_num)}/{prefix}",
+            f"{_svi_gateway_ip(subnet, gateway)}/{prefix}")
 
 
 # Prefix list classification constants
@@ -5718,8 +6237,29 @@ def operator_ztp_nic_names(main_yml):
     return names
 
 
+def oob_dhcp_client_count(wiremap_rows, *, settings=None):
+    """Count dynamic OOB leases beyond the assigned management IPs.
+
+    Hardware budgets a lease for each physical-only OOB port (ADR-0112).
+    Air omits those links. Its server eth0 addresses are already accounted
+    for in Host Data and its switches use the separate air-mgmt plane.
+    Without deployment settings, size the reference design for hardware.
+    """
+    if settings is not None and _deploy_in_air(settings):
+        return 0
+    count = 0
+    for r in wiremap_rows or []:
+        if r.get('display_in_air'):
+            continue
+        name = str(r.get('switch_name') or '').strip().lower()
+        if (canonical_category(str(r.get('switch_role') or ''), name) == 'oob-switch'
+                or name.startswith('oob-switch')):
+            count += 1
+    return count
+
+
 def plan_infra_addresses(settings, vlans, nodes, air_settings=None,
-                         ext_storage_names=None):
+                         ext_storage_names=None, oob_dhcp_clients=0):
     """Decide every Air-infrastructure address on the management planes.
 
     ERA-134 / ADR-0084. This is the ONE place that says where ``dhcp-oob``,
@@ -5753,13 +6293,15 @@ def plan_infra_addresses(settings, vlans, nodes, air_settings=None,
 
     Returns ``{'mode', 'air_mgmt': {...}, 'oob': [{...}, ...]}`` where each
     plane dict carries ``subnet``, ``gateway``, ``infra`` (claimant -> ip)
-    and ``dhcp_pool`` (the dnsmasq ``(start, end)`` for that plane).
+    and ``dhcp_pool`` (primary dnsmasq range, None for unserved Air L3 OOB).
+    Physical OOB can have ``dhcp_extra_ranges`` if the primary is too small.
     Raises ``infra_ip_allocation.InfraCapacityError`` when a plane is full.
     """
     settings = settings or {}
     nodes = nodes or []
     air_settings = air_settings or {}
     mode = _normalize_oob_uplink_mode(settings)
+    physical = not _deploy_in_air(settings)
     reserved = oob_reserved_for_mode(mode)
 
     oob_switches = get_oob_nodes_for_inventory(nodes, settings, vlans)
@@ -5782,7 +6324,7 @@ def plan_infra_addresses(settings, vlans, nodes, air_settings=None,
                      for i in range(core_count)]
         if mode == 'l3':
             claims = [('utility', UTILITY_PREFERRED_OFFSET)]
-            if not _deploy_in_air(settings):
+            if physical:
                 # Physical L3: real switches DHCP on this plane, so the ZTP
                 # server needs an address here (the reserved ztp_server slot).
                 claims.append(('ztp_server', ZTP_SERVER_OCTET))
@@ -5794,16 +6336,28 @@ def plan_infra_addresses(settings, vlans, nodes, air_settings=None,
         taken = taken_addresses(subnet_str, node_ips, [gateway], svis, core_svis,
                                 other_reserved)
         infra = allocate_infra_ips(subnet_str, taken, claims)
-        # The ztp_server slot is the historical pool's first address.
+        # The ztp_server slot is the historical pool's first address; when it
+        # is claimed or reserved the pool starts one past it.
+        ztp_slot = str(ipaddress.IPv4Network(subnet_str, strict=False).network_address
+                       + ZTP_SERVER_OCTET)
         pool_offsets = ((ZTP_SERVER_OCTET + 1, DHCP_POOL_PREFERRED_OFFSETS[1])
-                        if 'ztp_server' in infra else DHCP_POOL_PREFERRED_OFFSETS)
+                        if 'ztp_server' in infra or ztp_slot in {str(a) for a in taken}
+                        else DHCP_POOL_PREFERRED_OFFSETS)
+        taken.update(taken_addresses(subnet_str, infra.values()))
+        # Air L3 serves only air-mgmt. Workbook sizing can still request
+        # a pool explicitly by passing a physical client count.
+        primary, extra = None, []
+        if physical or mode == 'l2' or oob_dhcp_clients:
+            primary, *extra = dhcp_ranges(
+                subnet_str, taken, preferred=pool_offsets, claimant=f'DHCP pool on {subnet_str}',
+                avoid_taken=True, clients=oob_dhcp_clients, split=physical)
         oob_planes.append({
             'subnet': subnet_str,
             'gateway': gateway,
             'infra': infra,
-            'dhcp_pool': dhcp_pool(subnet_str, taken | taken_addresses(subnet_str, infra.values()),
-                                   preferred=pool_offsets,
-                                   claimant=f'DHCP pool on {subnet_str}'),
+            'dhcp_pool': primary,
+            'dhcp_extra_ranges': extra,
+            'taken': sorted(str(a) for a in taken),
         })
 
     air_mgmt_subnet = air_settings.get('air_mgmt_subnet', '172.20.0.0/24')
@@ -5863,12 +6417,13 @@ def get_oob_nodes_for_inventory(nodes, settings, vlans):
       - Shared subnet (multiple switches map to the same VLAN): anycast
         gateway=.1, SVI IPs=.2,.3,.4 assigned in switch order
       - Distinct subnet per switch: gateway=.1, SVI=.2 in each subnet
+
+    "Switch order" is Switch Data row order, never hostname order: the
+    returned list also feeds the air-mgmt eth0 walk, so sorting by name let
+    a rename silently swap two switches' SVI and eth0 (ERA-171, #112).
     """
-    oob_from_sheet = sorted(
-        [n for n in nodes if n['status'] == 'Active' and n.get('category') == 'oob-switch'],
-        key=lambda x: x['name'],
-    )
-    result = list(oob_from_sheet)
+    result = [n for n in nodes
+              if n['status'] == 'Active' and n.get('category') == 'oob-switch']
 
     mapping = resolve_oob_vlans(vlans, result)
     # Group switches by their resolved OOB subnet so shared-subnet switches get
@@ -5879,8 +6434,34 @@ def get_oob_nodes_for_inventory(nodes, settings, vlans):
     for node in result:
         vlan = mapping['vlan_by_switch'].get(node['name'])
         if vlan and vlan.get('subnet'):
-            per_subnet_members.setdefault(vlan['subnet'], []).append(node['name'])
+            per_subnet_members.setdefault(vlan['subnet'], []).append(node)
     per_subnet_svis = {}
+    for subnet, members in per_subnet_members.items():
+        vlan = mapping['vlan_by_switch'].get(members[0]['name'])
+        parsed = _parse_cidr(vlan['subnet'], context=f"OOB VLAN {vlan.get('id')}")
+        if not parsed:
+            continue
+        net_ip, prefix = parsed
+        base = net_ip.rsplit('.', 1)[0]
+        try:
+            net_last = int(net_ip.rsplit('.', 1)[1])
+        except (ValueError, IndexError):
+            net_last = 0
+        explicit = {
+            member['name']: str(member['oob_svi']).strip().split('/', 1)[0].strip()
+            for member in members if member.get('oob_svi')
+        }
+        auto_members = [member for member in members
+                        if member['name'] not in explicit]
+        allocated = iter(oob_switch_svi_ips(
+            base, net_last, len(auto_members), prefix,
+            skip=collapsed_core_svi_ips(settings, nodes, vlan['subnet'],
+                                        vlan.get('gateway')) + list(explicit.values())))
+        for member in members:
+            per_subnet_svis[member['name']] = (
+                explicit[member['name']] if member['name'] in explicit
+                else next(allocated))
+
     for node in result:
         vlan = mapping['vlan_by_switch'].get(node['name'])
         if not vlan or not vlan.get('subnet'):
@@ -5894,12 +6475,7 @@ def get_oob_nodes_for_inventory(nodes, settings, vlans):
             net_last = int(net_ip.rsplit('.', 1)[1])
         except (ValueError, IndexError):
             net_last = 0
-        if vlan['subnet'] not in per_subnet_svis:
-            per_subnet_svis[vlan['subnet']] = iter(oob_switch_svi_ips(
-                base, net_last, len(per_subnet_members[vlan['subnet']]), prefix,
-                skip=collapsed_core_svi_ips(settings, nodes, vlan['subnet'],
-                                            vlan.get('gateway'))))
-        node['svi_ip'] = next(per_subnet_svis[vlan['subnet']])
+        node['svi_ip'] = per_subnet_svis[node['name']]
         gw = (vlan.get('gateway') or '').split('/')[0].strip()
         node['gateway'] = gw or f"{base}.{net_last + 1}"
         node['prefix'] = prefix
@@ -5990,7 +6566,9 @@ def generate_hosts_file(settings, nodes, output_dir, air_virtual_nodes=None, vla
     _census = [
         ('Core', _core_by_cat.get('core', 0)),
         ('CSL', _core_by_cat.get('csl', 0)),
-        ('CL', _core_by_cat.get('cl', 0)),
+        ('CL', len({n['name'] for n in categories.get('cl') or []}
+                   | {n['name'] for n in categories['core']
+                      if n.get('category') == 'cl'})),
         ('CS', len(categories.get('cs') or [])),
         ('GSL', sum(len(categories.get(k) or [])
                     for k in ('gsl_plane1', 'gsl_plane2'))),
@@ -6324,17 +6902,17 @@ def _record_loopback_claims(claims, hostname, host_vars):
 def _assert_no_duplicate_loopbacks(claims):
     """Fail generation if any loopback /32 is claimed by two switches.
 
-    This is deliberately AUTHORITY-NEUTRAL. `loopback_allocation.py` declares a
-    block map, the workbook generator emits a slightly different one, and the
-    blank-Loopbacks-sheet fallback in this file emits a third; which of the
-    three is correct is an open decision (ERA-97 / D1). This check does not
-    take a side — it only catches the harm all three can produce, which is two
-    switches sharing a router-id. A duplicate /32 in an EVPN fabric fails
-    silently at runtime, so failing loudly at generate time is strictly better.
+    This is deliberately AUTHORITY-NEUTRAL. The declared block map
+    (`loopback_allocation.py`, docs/LOOPBACKS.md) is the one the workbook
+    generator emits (ADR-0118); the blank-Loopbacks-sheet fallback in this file
+    still uses older spine/OOB-switch offsets. This check does not take a side —
+    it only catches the harm either can produce, which is two switches sharing
+    a router-id. A duplicate /32 in an EVPN fabric fails silently at runtime,
+    so failing loudly at generate time is strictly better.
 
-    Known margins at the time of writing: the fallback path collides at 11 N/S
-    leaves (largest shipped fabric has 8) and the workbook path at 21 OOB
-    switches (largest shipped has 16). Both latent, neither guarded until now.
+    Known margins: the fallback path collides at 11 N/S leaves (largest
+    shipped fabric has 8) and the workbook path at 21 OOB switches (largest
+    shipped has 18, `2-4-5-800` SU8). Both latent; this guard catches them.
     """
     dupes = {ip: sorted(owners) for ip, owners in claims.items() if len(owners) > 1}
     if not dupes:
@@ -6351,8 +6929,9 @@ def _assert_no_duplicate_loopbacks(claims):
         "",
         "Fix by giving each switch a distinct address in the 'Loopbacks & ASNs'",
         "sheet. If those cells are blank the value came from the fallback in",
-        "excel_parser.py, whose per-role offsets are declared in",
-        "loopback_allocation.py:20-27 (see ERA-97).",
+        "excel_parser.py. Its spine (.20+n) and OOB-switch (.30+n, .40+n) offsets",
+        "are not on the declared map; see docs/LOOPBACKS.md, 'Blank cells for",
+        "spines and OOB switches' (ERA-97, ADR-0118).",
     ]
     raise ValueError("\n".join(lines))
 
@@ -6449,7 +7028,7 @@ def air_mgmt_switch_eth0_plan(nodes_to_process, air_mgmt_subnet, settings):
 
 
 def generate_host_vars(nodes, vlans, output_dir, arch, settings, prefix_list_directives=None, oob_switch_configs=None, vrfs=None, air_settings=None, gsl_port_configs=None, loopback_overrides=None, wiremap_rows=None, physical_wiremap_rows=None, storage_uplink_ports=None, bond_descriptions_per_switch=None, per_switch_network_roles=None, per_switch_direct_interfaces=None, acl_directives=None, storage_uplink_hw=None, group_port_blocks=None,
-                       gpu_profile_hw=None, custom_config=None):
+                       gpu_profile_hw=None, custom_config=None, port_disabled=None):
     """Generate host_vars YAML files for each node. OOB count comes from the Active oob-switch rows on the Nodes tab. prefix_list_directives is the full {'lists': {...}, 'suppress': set()} dict from the Excel 'Prefix lists' sheet; generate_prefix_lists applies it scoped to overridable lists only. oob_switch_configs derived from Wire Map. gsl_port_configs (per-host dict from parse_gsl_port_config) controls which GSL ports are bridged/broken-out."""
     host_vars_dir = output_dir / "host_vars"
     host_vars_dir.mkdir(exist_ok=True)
@@ -6640,7 +7219,7 @@ def generate_host_vars(nodes, vlans, output_dir, arch, settings, prefix_list_dir
             if disabled_ports and switch_direct is None:
                 host_vars['interfaces_disabled'] = [int(p.strip()) for p in str(disabled_ports).split(',')]
             elif switch_direct is None and arch in DEFAULT_DISABLED_INTERFACES:
-                host_vars['interfaces_disabled'] = DEFAULT_DISABLED_INTERFACES[arch]
+                host_vars['interfaces_disabled'] = default_disabled_interfaces(arch, host_name)
 
             # An 8x breakout consumes the adjacent even port's lanes, so that
             # port being disabled is a CONSEQUENCE of the breakout, not an
@@ -6878,11 +7457,8 @@ def generate_host_vars(nodes, vlans, output_dir, arch, settings, prefix_list_dir
                 host_vars['plane_mate_lo_ip'] = (
                     spine_los[0] if spine_los
                     else f"10.{plane_num}.1.{plane_loopback_octet('spine', 1)}")
-            # vlan900 SVI: plane1=192.168.0.0/20, plane2=192.168.16.0/20.
-            # Each leaf gets a distinct host IP within the /20 anycast group.
-            vlan900_subnet_base = 0 if plane_num == 1 else 16
-            host_vars['vlan900_ip'] = f"192.168.{vlan900_subnet_base}.{1 + plane_idx}/20"
-            host_vars['vlan900_vrr'] = f"192.168.{vlan900_subnet_base}.1/20"
+            host_vars['vlan900_ip'], host_vars['vlan900_vrr'] = _aggregate_plane_svi(
+                vlans, plane_num, plane_idx)
 
             # Per-rail SVI/VRR host_vars. Template iterates this dict with
             # gpu_rail_subports and emits one SVI + bridge-access line per
@@ -7147,17 +7723,8 @@ def generate_host_vars(nodes, vlans, output_dir, arch, settings, prefix_list_dir
                 # Honour the per-node value first, then the single declared OOB
                 # VLAN, then 200. `oob_vni` follows the SAME VLAN rather than
                 # being looked up independently, so the two cannot disagree.
-                _node_vlan = str(node.get('oob_vlan', '') or '').strip()
-                oob_vlan_id = None
-                if _node_vlan:
-                    try:
-                        oob_vlan_id = int(float(_node_vlan))
-                    except (TypeError, ValueError):
-                        oob_vlan_id = None
-                if oob_vlan_id is None:
-                    oob_vlan_id = next((v['id'] for v in vlans
-                                        if (v.get('name') or '').upper().startswith('OOB')), 200)
-                host_vars['oob_access_vlan'] = int(oob_vlan_id)
+                oob_vlan_id = oob_access_vlan(node, vlans)
+                host_vars['oob_access_vlan'] = oob_vlan_id
                 oob_vni = next((v.get('vni') for v in vlans
                                 if v['id'] == oob_vlan_id and v.get('vni')), None)
                 if oob_vni:
@@ -7187,6 +7754,14 @@ def generate_host_vars(nodes, vlans, output_dir, arch, settings, prefix_list_dir
         # Use node['name'] (the hostname from the Name column) for every
         # node. Legacy Excels had role == name so this preserves prior
         # filenames; canonical Excels carry the hostname only in name.
+        # ADR-0143: every switch port on a `Port Disabled = Yes` row keeps its
+        # profile config and gets `link state down`.
+        _down = [p for p in (port_disabled or {}).get(node['name'] or role, [])
+                 if SWP_PORT_RE.match(p)]
+        if _down:
+            host_vars['interfaces_down'] = ','.join(_down)
+            if node.get('category') == 'oob-switch':
+                _apply_oob_access_up(host_vars, _down)
         inv_hostname = assert_valid_inv_hostname(node['name'] or role)
         # Group port blocks belong to the CORE group only — applying them to an
         # OOB switch invents an edge uplink it does not have.
@@ -7316,7 +7891,8 @@ def generate_group_vars(settings, vlans, vrfs, output_dir, arch, nodes=None, por
     all_vars = {
         'architecture': settings.get('architecture', '2-4-3-200'),
         'ns_tiers': int(settings.get('ns_tiers', settings.get('tiers', 1)) or 1),
-        'ew_tiers': int(settings.get('ew_tiers', settings.get('tiers', 1)) or 1),
+        # Older inference workbooks used 1 for their absent E/W fabric.
+        'ew_tiers': 0 if arch.endswith('-NA') else int(settings.get('ew_tiers', settings.get('tiers', 1)) or 1),
         'convergence': settings.get('convergence', 'full'),
         'gpu_planes': int(settings.get('gpu_planes', 1)),
         'oob_uplink_mode': _normalize_oob_uplink_mode(settings),
@@ -7328,8 +7904,7 @@ def generate_group_vars(settings, vlans, vrfs, output_dir, arch, nodes=None, por
     common = {}
     for vlan in vlans:
         # Normalize VLAN name to valid identifier (e.g. "cpu/in-band" → "cpu")
-        raw_name = vlan['name'].lower() if vlan['name'] else f"vlan{vlan['id']}"
-        name_key = raw_name.split('/')[0].replace('-', '_').replace(' ', '_')
+        name_key = vlan_common_key(vlan)
         if vlan['subnet']:
             subnet_parts = vlan['subnet'].split('/')
             base_ip = subnet_parts[0].rsplit('.', 1)[0]
@@ -7359,6 +7934,10 @@ def generate_group_vars(settings, vlans, vrfs, output_dir, arch, nodes=None, por
     if 'storage_vlan' in common:
         role_vlan = str(storage_role.get('vlan') or '').strip()
         common['storage_vlan_tagged'] = bool(role_vlan) and role_vlan != str(common['storage_vlan'])
+        # ADR-0125: air-deploy.py reads the toggle from `common`; absent
+        # means legacy MH, so a workbook without the row emits nothing new.
+        if storage_multihoming_set(settings):
+            common['storage_multihoming_enabled'] = storage_multihoming_enabled(settings)
 
     # Optional operator-configurable SSH login banners (pre + post-login).
     # Empty → templates emit no `nv set system message ...` line and leave
@@ -7399,6 +7978,13 @@ def generate_group_vars(settings, vlans, vrfs, output_dir, arch, nodes=None, por
     # Status page toggle (for Air HTTP service + nginx basic auth)
     status_page_enabled = str(settings.get('status_page_enabled', 'No')).strip().lower() in ('yes', 'true', '1')
     all_vars['status_page_enabled'] = status_page_enabled
+    if storage_multihoming_set(settings):
+        all_vars['storage_multihoming_enabled'] = storage_multihoming_enabled(settings)
+
+    # ADR-0150 one-off reader (ADR-0121 rule 5 registry deferred). Absent row = no key,
+    # so workbooks without it keep byte-identical output (rule 6 deferred).
+    if 'inference_only_enabled' in settings:
+        all_vars['inference_only_enabled'] = str(settings.get('inference_only_enabled') or '').strip().lower() in ('yes', 'true', '1')
 
     # Build devices dict from Nodes tab (for DHCP reservations + server netplan config)
     # GPU VLAN topology mode. Three values:
@@ -7409,12 +7995,16 @@ def generate_group_vars(settings, vlans, vrfs, output_dir, arch, nodes=None, por
     gpu_vlan_mode = str(settings.get('gpu_vlan_mode', 'single')).strip().lower()
     if gpu_vlan_mode not in ('single', 'per_rail', 'per_rail_per_plane'):
         gpu_vlan_mode = 'single'
+    deploy_in_air = _deploy_in_air(settings)
     devices = build_devices(nodes or [], vlans, node_oob_mapping, wiremap_rows,
-                            gpu_vlan_mode=gpu_vlan_mode, declared_ips=declared_ips)
-    if devices:
-        all_vars['host_dhcp'] = True
+                            gpu_vlan_mode=gpu_vlan_mode, declared_ips=declared_ips,
+                            deploy_in_air=deploy_in_air)
+    # An empty physical inventory must also override the example devices in inventory_defaults.
+    if devices or not deploy_in_air:
+        all_vars['host_dhcp'] = any(d.get('mac') for d in devices.values())
         all_vars['devices'] = devices
-        auto_mac_count = sum(1 for d in devices.values() if d.get('mac', '').startswith('48:b0:2d:'))
+    if devices:
+        auto_mac_count = len(devices) if deploy_in_air else 0
         # Count hosts missing data-plane IPs due to overflow or unknown role
         no_dataplane = sum(1 for d in devices.values()
                           if not any(k in d for k in ('bond_ip', 'bond_ip1', 'gpu_ip1')))
@@ -7453,7 +8043,8 @@ def generate_group_vars(settings, vlans, vrfs, output_dir, arch, nodes=None, por
     # emitting an address outside the network (100.82.254.128/26 -> .206).
     infra_plan = plan_infra_addresses(
         settings, vlans, nodes or [], air_settings,
-        ext_storage_names=air_ext_storage_names(nodes, wiremap_rows))
+        ext_storage_names=air_ext_storage_names(nodes, wiremap_rows),
+        oob_dhcp_clients=oob_dhcp_client_count(wiremap_rows, settings=settings))
     air_mgmt_subnet = infra_plan['air_mgmt']['subnet']
     all_vars['air_mgmt_subnet'] = air_mgmt_subnet
 
@@ -7495,6 +8086,9 @@ def generate_group_vars(settings, vlans, vrfs, output_dir, arch, nodes=None, por
                 'dhcp_range_start': plane['dhcp_pool'][0],
                 'dhcp_range_end': plane['dhcp_pool'][1],
             })
+            if plane['dhcp_extra_ranges']:
+                ztp_ifaces[-1]['dhcp_extra_ranges'] = [
+                    {'start': start, 'end': end} for start, end in plane['dhcp_extra_ranges']]
     elif _mode != 'l3':
         # Per-VLAN interfaces from OOB VLAN subnets (L2 only — see comment above).
         for i, plane in enumerate(infra_plan['oob']):
@@ -7788,7 +8382,7 @@ def generate_group_vars(settings, vlans, vrfs, output_dir, arch, nodes=None, por
     # Gate purely on node categories (Excel-derived); the seed csl.yml
     # is gone, and has_csl_nodes covers every arch that ships CSL leaves.
     if has_csl_nodes:
-        csl_vars = _strip_gpu_plane(core_vars, vlans)
+        csl_vars = _with_leaf_version(_strip_gpu_plane(core_vars, vlans), versions)
         csl_file = group_vars_dir / "csl.yml"
         with open(csl_file, 'w') as f:
             f.write("---\n")
@@ -7802,7 +8396,7 @@ def generate_group_vars(settings, vlans, vrfs, output_dir, arch, nodes=None, por
     # cl nodes exist or a source cl.yml is present; converged archs are
     # unaffected.
     if has_cl_nodes:  # seed cl.yml never existed; gate on Excel nodes only
-        cl_vars = _strip_gpu_plane(core_vars, vlans)
+        cl_vars = _with_leaf_version(_strip_gpu_plane(core_vars, vlans), versions)
         cl_file = group_vars_dir / "cl.yml"
         with open(cl_file, 'w') as f:
             f.write("---\n")
@@ -7952,10 +8546,7 @@ def generate_group_vars(settings, vlans, vrfs, output_dir, arch, nodes=None, por
             print(f"    Merged {merged_oob} variables from inventory_defaults (oob/{arch})")
         with open(oob_file, 'w') as f:
             f.write("---\n")
-            # REUSE-IgnoreStart
-            f.write("# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.\n")
-            f.write("# SPDX-License-Identifier: MIT\n")
-            # REUSE-IgnoreEnd
+            f.write(GENERATED_SPDX_HEADER)
             f.write(f"# OOB Switch Configuration (Generated from Excel + Source Inventory - {arch})\n\n")
             inventory_yaml.dump(oob_vars, f, default_flow_style=False, sort_keys=False)
         generated_files.append(oob_file)
@@ -7966,10 +8557,7 @@ def generate_group_vars(settings, vlans, vrfs, output_dir, arch, nodes=None, por
         if legacy_oob and not oob_file.exists():
             with open(oob_file, 'w') as f:
                 f.write("---\n")
-                # REUSE-IgnoreStart
-                f.write("# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.\n")
-                f.write("# SPDX-License-Identifier: MIT\n")
-                # REUSE-IgnoreEnd
+                f.write(GENERATED_SPDX_HEADER)
                 f.write(f"# OOB Switch Configuration (inventory_defaults - {arch})\n\n")
                 inventory_yaml.dump(legacy_oob, f, default_flow_style=False, sort_keys=False)
             generated_files.append(oob_file)
@@ -8113,8 +8701,14 @@ def _parse_intake_settings(wb):
             "(core/oob/csl/gsl), would both produce this.")
 
     links = _intake_wiremap_links(wb['Wiremap'])
-    for key, derived_value in (('gpu_planes', derive_gpu_planes(links)),
-                                ('convergence', derive_convergence(links))):
+    # Function-declared roles, so renamed plane switches still count (#112).
+    switch_rows = (_read_intake_node_rows(wb['Switch Data'], _INTAKE_SWITCH_FIELD_MAP)
+                   if 'Switch Data' in wb.sheetnames else [])
+    switch_roles = {n['name']: n['category'] for n in switch_rows
+                    if n.get('name') and str(n.get('role') or '').strip()
+                    and n.get('category')}
+    for key, derived_value in (('gpu_planes', derive_gpu_planes(links, switch_roles)),
+                                ('convergence', derive_convergence(links, switch_roles))):
         # ADR-0064: a derived value always wins over a declared one. These
         # are the only 2 settings intake_derive can produce today (see
         # intake_derive.DERIVABLE_SETTINGS) -- Phase 1 grows this to 14,
@@ -8140,6 +8734,7 @@ _INTAKE_SWITCH_FIELD_MAP = {
     'role': 'function', 'name': 'name', 'mac_address': 'ztp mac address',
     'mgmt_ip': 'mgmt ip', 'gateway': 'mgmt gateway', 'prefix': 'prefix',
     'ztp': 'ztp', 'enabled': 'enabled', 'oob_vlan': 'oob vlan',
+    'oob_svi': 'oob in',
 }
 _INTAKE_HOST_FIELD_MAP = {
     'role': 'function', 'name': 'system name', 'mac_address': 'mac address',
@@ -8150,8 +8745,9 @@ _INTAKE_HOST_FIELD_MAP = {
 
 def _read_intake_node_rows(ws, field_map):
     """Read Switch Data or Host Data into node dicts shaped like
-    parse_nodes()'s per-row output. Mirrors parse_nodes()'s status/oob_vlan
-    rules exactly, on the physical columns `field_map` names."""
+    parse_nodes()'s per-row output, with the intake-only `oob_svi` field.
+    Mirrors parse_nodes()'s status/oob_vlan rules on the physical columns
+    `field_map` names."""
     cols = _intake_column_map(ws)
     start = _intake_header_row(ws) + 1
     nodes = []
@@ -8225,6 +8821,9 @@ def _read_intake_node_rows(ws, field_map):
             'prefix': cell('prefix') or 24,
             'gateway': cell('gateway') or '',
             'ztp': cell('ztp') or '',
+            'oob_svi': (str(cell('oob_svi')).strip()
+                        if cell('oob_svi') is not None
+                        and str(cell('oob_svi')).strip() else None),
         }
         oob_vlan_raw = cell('oob_vlan')
         if oob_vlan_raw is None or str(oob_vlan_raw).strip() == '':
@@ -8270,6 +8869,14 @@ def _intake_air_block(wb):
     return images, deployment.get('Air Management Subnet')
 
 
+# Switch roles with numbered names retain name-derived indexes; a role-free
+# rename makes the complete Function group use workbook row order.
+_INDEX_BY_ROW_ROLES = frozenset({
+    'core', 'csl', 'cl', 'cs', 'gsl', 'gsl-plane1', 'gsl-plane2',
+    'gl-plane1', 'gl-plane2', 'gs-plane1', 'gs-plane2', 'oob-switch',
+})
+
+
 def _parse_intake_nodes(wb):
     """Build the combined node list from Switch Data + Host Data, shaped
     like parse_nodes()'s legacy output (same keys, same status/index/
@@ -8290,6 +8897,18 @@ def _parse_intake_nodes(wb):
     # out in each sheet's own row order either way. A category that ever
     # appeared in both sheets would number differently here than in
     # parse_nodes().
+    #
+    # Decide numbering for the complete Function group: keep the shipped
+    # name-derived indexes when every name carries digits, otherwise use row
+    # position so a role-free rename cannot move its loopbacks and SVIs.
+    names_by_category = {}
+    for n in nodes:
+        if n.get('category') is not None:
+            names_by_category.setdefault(n['category'], []).append(n['name'])
+    numbered_by_category = {
+        cat: _names_carry_numbers(names)
+        for cat, names in names_by_category.items()
+    }
     per_category_seq = {}
     for n in nodes:
         cat = n.get('category')
@@ -8297,8 +8916,13 @@ def _parse_intake_nodes(wb):
             continue
         per_category_seq.setdefault(cat, 0)
         per_category_seq[cat] += 1
-        if n['index'] is None:
-            n['index'] = per_category_seq[cat]
+        declared = str(n.get('role') or '').strip().lower() in CANONICAL_ROLES
+        if n['index'] is None or (declared and cat in _INDEX_BY_ROW_ROLES):
+            if (declared and cat in _INDEX_BY_ROW_ROLES
+                    and numbered_by_category.get(cat)):
+                n['index'] = extract_role_index(n['name'])
+            else:
+                n['index'] = per_category_seq[cat]
 
     return nodes
 
@@ -8321,6 +8945,7 @@ def process_excel_template(excel_path, output_dir, site=None):
     print(f"\nProcessing: {excel_path}")
 
     wb = load_workbook_safe(excel_path, data_only=True)
+    port_disabled_ports = port_disabled.disabled_ports_by_name(wb)
 
     # ADR-0064 D1: the intake form is the only input format, and the legacy
     # read path is deleted rather than kept behind a branch. A legacy workbook
@@ -8347,6 +8972,8 @@ def process_excel_template(excel_path, output_dir, site=None):
     # Parse sheets
     settings, versions = _parse_intake_settings(wb)
     nodes = _parse_intake_nodes(wb)
+    if not _deploy_in_air(settings):
+        _physical_host_macs(nodes)  # Reject conflicts before writing even with --skip-validate.
     # Everything below reads four legacy-shaped sheets directly (VLANs &
     # Profiles x8, Air_Only x3, Wire Map, Loopbacks & ASNs). Build them in
     # memory from the intake sheets that already carry the same data, so the
@@ -8442,6 +9069,13 @@ def process_excel_template(excel_path, output_dir, site=None):
         # N/S compute leaf tier (cl-* always; csl-* when ns_tiers>1, where the
         # csl name is legacy for a cl role — e.g. 2-8-9-800 maxscale). Empty for
         # converged csl/core (ns_tiers==1), which keep the golden shared config.
+        # ADR-0125: storage EVPN-MH off renders each authored storage leg as
+        # a plain bridge port (no bond, no ESI); the dedicated-tier copies
+        # below inherit the flag from the role metadata.
+        storage_mh = storage_multihoming_enabled(settings)
+        storage_role = ((port_config or {}).get('network_roles') or {}).get('storage')
+        if storage_role and not storage_mh:
+            storage_role['multihoming'] = False
         per_switch_network_roles = build_per_switch_server_roles(
             ws_wm, (port_config or {}).get('network_roles'),
             nodes_function_map=nodes_function_map,
@@ -8493,6 +9127,16 @@ def process_excel_template(excel_path, output_dir, site=None):
             nodes_function_map=nodes_function_map,
             disabled_names=disabled_names,
             known_node_names=known_node_names_set)
+        if storage_role and not storage_mh:
+            per_switch_network_roles = {
+                **build_single_homed_storage_roles(
+                    port_config['network_roles'],
+                    get_storage_subports_per_switch(
+                        ws_wm, l3_storage_profiles,
+                        nodes_function_map=nodes_function_map,
+                        disabled_names=disabled_names),
+                    nodes_function_map, skip=per_switch_network_roles or {}),
+                **(per_switch_network_roles or {})}
         # Air virtual nodes come from the dedicated Air_Only view
         air_virtual_nodes = parse_air_virtual_nodes(wb['Air_Only'])
         # Mode-aware default Air infra nodes (always injected by the
@@ -8553,7 +9197,7 @@ def process_excel_template(excel_path, output_dir, site=None):
         if _gate_mode not in ('single', 'per_rail', 'per_rail_per_plane'):
             _gate_mode = 'single'
         build_devices(nodes, vlans, node_oob_mapping, wiremap_rows,
-                      gpu_vlan_mode=_gate_mode, declared_ips=declared_ips)
+                      gpu_vlan_mode=_gate_mode, declared_ips=declared_ips, deploy_in_air=_deploy_in_air(settings))
         print(f"  Declared data-plane IPs: "
               f"{sum(len(v) for v in declared_ips.values())} Host Data row(s) "
               f"across {len(declared_ips)} host(s)")
@@ -8569,6 +9213,7 @@ def process_excel_template(excel_path, output_dir, site=None):
                                           vrfs, air_settings, gsl_port_configs,
                                           loopback_overrides, wiremap_rows=wiremap_rows,
                                           physical_wiremap_rows=physical_wiremap_rows,
+                                          port_disabled=port_disabled_ports,
                                           storage_uplink_ports=storage_uplink_ports if 'Wire Map' in wb.sheetnames else None,
                                           bond_descriptions_per_switch=bond_descriptions_per_switch if 'Wire Map' in wb.sheetnames else None,
                                           per_switch_network_roles=per_switch_network_roles,
@@ -8616,7 +9261,8 @@ def process_excel_template(excel_path, output_dir, site=None):
             # (declared Excel gateway, else network + 1).
             _plan = plan_infra_addresses(
                 settings, vlans, nodes, air_settings,
-                ext_storage_names=air_ext_storage_names(nodes, wiremap_rows))
+                ext_storage_names=air_ext_storage_names(nodes, wiremap_rows),
+                oob_dhcp_clients=oob_dhcp_client_count(wiremap_rows, settings=settings))
             oob_ifaces = [{
                 'name': 'eth1',
                 'ip': _plan['air_mgmt']['gateway'],

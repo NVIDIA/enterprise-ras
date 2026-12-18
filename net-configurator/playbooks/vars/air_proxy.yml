@@ -8,9 +8,15 @@
 # utility in L3 mode — both are valid jump-box positions.
 # Requires sshpass installed on the control node: sudo apt install sshpass
 #
+# The jump-host password reaches the ProxyCommand's `sshpass -e` through the
+# SSHPASS environment variable of the ansible-playbook process, never through
+# argv (ADR-0145). `make deploy-servers-via-jump` sets it from
+# server_ansible_password via scripts/with-server-sshpass.py.
+#
 # Usage:
 #   make deploy-servers-via-jump
-#   ansible-playbook playbooks/era-servers.yml -i ... -e via_server=true
+#   python3 scripts/with-server-sshpass.py -- \
+#     ansible-playbook playbooks/era-servers.yml -i ... -e via_server=true
 
 # Force OpenSSH transport (paramiko doesn't support ProxyCommand properly).
 # Safe default for both modes: direct SSH from the jump host also uses the ssh plugin.
@@ -21,6 +27,7 @@ ansible_connection: ssh
 ansible_python_interpreter: /usr/bin/python3
 
 # Build the ProxyCommand using sshpass for password auth to the jump host.
+# `sshpass -e` reads SSHPASS from the environment ssh inherits from Ansible.
 # Resolve the jump host through the [jump] inventory group so L2 (dhcp-oob)
 # and L3 (utility) both work — the hardcoded 'oob-server-01' lookup would
 # error out in L3 where that node doesn't exist.
@@ -28,10 +35,9 @@ _jump_name: "{{ groups['jump'][0] }}"
 _jump_user: "{{ hostvars[_jump_name]['ansible_user'] | default('ubuntu') }}"
 _jump_host: "{{ hostvars[_jump_name]['ansible_host'] }}"
 _jump_port: "{{ hostvars[_jump_name]['ansible_port'] | default(22) }}"
-_jump_pass: "{{ server_ansible_password }}"
 
 _air_proxy_command: >-
-  sshpass -p '{{ _jump_pass }}'
+  sshpass -e
   ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -p {{ _jump_port }}
   -W %h:%p

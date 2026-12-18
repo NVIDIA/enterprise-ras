@@ -145,6 +145,7 @@ def serve(tmp_path):
     for proc in procs:
         proc.terminate()
         proc.wait(timeout=10)
+        proc.stdout.close()
 
 
 def _get(port, path, src=ALLOWED, password=None):
@@ -222,6 +223,8 @@ def test_deploy_paths_drop_an_earlier_dashboard_when_disabled(tmp_path, source, 
 
 def test_noztp_deploy_runs_the_status_page_playbook():
     make = (REPO / "Makefile").read_text()
-    step5 = make.index("STEP 5/6: Install Operator Status Page")
-    noztp = make.index('@if [ "$(NOZTP)" = "1" ]', step5)
-    assert "playbooks/setup-status-page.yml" in make[step5:noztp]
+    step6 = make.index("STEP 6/6: Install Operator Status Page")
+    run = make.index("playbooks/setup-status-page.yml", step6)
+    assert run < make.index("ZTP DEPLOYMENT COMPLETE", step6)
+    # NOZTP may change the playbook's arguments (ERA-254), never whether it runs.
+    assert '$(NOZTP)' not in make[step6:run], "the status page must run in NOZTP=1 too"

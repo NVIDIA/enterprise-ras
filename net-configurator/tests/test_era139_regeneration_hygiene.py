@@ -131,6 +131,10 @@ def test_deploy_summary_renders_actual_ztp_interface_scopes(tmp_path):
     main = _main_yml(out)
     iface = next(i for i in main["ztp_interfaces"] if i.get("dnsmasq_listen"))
 
+    physical = {"name": "ens8", "purpose": "oob", "network": "192.168.200.0/25",
+                "gateway": "192.168.200.1", "dnsmasq_listen": True,
+                "dhcp_range_start": "192.168.200.39", "dhcp_range_end": "192.168.200.76",
+                "dhcp_extra_ranges": [{"start": "192.168.200.101", "end": "192.168.200.101"}]}
     tasks = _ztp_role_tasks()
     keep = ("Build DHCP scope summary lines",
             'Display configured DHCP scopes as "interface (purpose) range  gateway"')
@@ -140,6 +144,9 @@ def test_deploy_summary_renders_actual_ztp_interface_scopes(tmp_path):
     play = [
         {"hosts": "localhost", "gather_facts": False,
          "vars_files": [str(out / "group_vars" / "all" / "main.yml")],
+         "tasks": [{"include_tasks": str(tmp_path / "summary.yml")}]},
+        {"hosts": "localhost", "gather_facts": False,
+         "vars": {"ztp_interfaces": [physical]},
          "tasks": [{"include_tasks": str(tmp_path / "summary.yml")}]},
         {"hosts": "localhost", "gather_facts": False,
          "vars": {"dnsmasq_interface": "ens9", "dhcp_range_start": "10.9.9.50",
@@ -156,6 +163,8 @@ def test_deploy_summary_renders_actual_ztp_interface_scopes(tmp_path):
     expected = (f"{iface['name']} ({iface['purpose']}): {iface['dhcp_range_start']} - "
                 f"{iface['dhcp_range_end']}  gateway {iface['gateway']}")
     assert expected in res.stdout, res.stdout
+    assert "ens8 (oob): 192.168.200.39 - 192.168.200.76  gateway 192.168.200.1" in res.stdout
+    assert "ens8 (oob): 192.168.200.101 - 192.168.200.101  gateway 192.168.200.1" in res.stdout
     assert "ens9 (legacy): 10.9.9.50 - 10.9.9.60  gateway 10.9.9.1" in res.stdout, res.stdout
     assert "192.168.200.100" not in res.stdout.split("PLAY [localhost]")[1], \
         "per-interface branch must not fall back to the legacy defaults"

@@ -5,6 +5,30 @@
 
 Ansible automation for ERA (Enterprise Reference Architecture) network switch configuration. Fill out an Excel spreadsheet describing your deployment, and this tool generates Ansible inventory, NVUE switch configs, and an NVIDIA Air topology -- then deploys everything via Zero Touch Provisioning (ZTP).
 
+## Upgrading from nc-v8 to nc-v9
+
+Regenerating an existing nc-v8 site can change its switch configuration, and
+some workbooks that nc-v8 accepted are now rejected. Before you deploy:
+
+1. Run `make validate-excel` on your workbook and fix every new error. The
+   [CHANGELOG](CHANGELOG.md) lists each newly rejected case under "Stricter
+   validation".
+2. If you used the `2-8-9-800` single-plane variant, use the `2-8-9-400-SP`
+   architecture instead.
+3. Check that `switch_password` and `switch_ansible_password` pass the Cumulus
+   password-hardening rules, which every switch now enables.
+4. Regenerate, then diff the output against what is deployed. The CHANGELOG's
+   "Upgrade impact" section lists the generated changes.
+5. On core, CSL and CL switches whose role targets 5.19 or later, the VRFs that
+   leak routes and export to EVPN (EXIT, INBAND and OOB) gain
+   `skip-evpn-imported`. Re-applying an older config does not remove it; the
+   CHANGELOG's "Upgrade impact" section gives the rollback.
+
+nc-v9 targets Cumulus Linux 5.19.0; the shipped workbooks set it for each
+switch function they list. See
+[NVUE Version Compatibility](docs/NVUE_VERSION_COMPAT.md) for its validation
+status.
+
 ## Upgrading from v7 to v8 — required workflow changes
 
 **Convert your v7 workbook and configure secrets before generating a v8 deployment.**
@@ -50,7 +74,7 @@ for details.
 
 | Term | What it means |
 |---|---|
-| **ERA** | NVIDIA's Enterprise Reference Architecture — the set of network topologies this tool configures (2-4-3-200, 2-4-5-400, 2-4-5-800, 2-8-5-200, 2-8-5-400, 2-8-9-400, 2-8-9-800, 2-8-9-400-SP). |
+| **ERA** | NVIDIA's Enterprise Reference Architecture — the set of network topologies this tool configures (2-2-1-NA, 2-2-3-400, 2-4-1-NA, 2-4-3-200, 2-4-5-400, 2-4-5-800, 2-8-1-NA, 2-8-5-200, 2-8-5-400, 2-8-9-400, 2-8-9-800, 2-8-9-400-SP). |
 | **NVUE** | NVIDIA User Experience CLI — the config language for Cumulus Linux switches (`nv set ...`). This tool generates `.sh` scripts of NVUE commands. |
 | **Cumulus Linux** | The switch OS running on NVIDIA Spectrum hardware. NVUE is its management interface. |
 | **ZTP** | Zero Touch Provisioning — the switch boots, DHCP hands it a provisioning script, the script applies the NVUE config, done. No console access required. |
@@ -79,14 +103,18 @@ network, in Gbps**.
 | `2-8-5-400` | 2 | 8 | 5 | 400 Gbps | Converged (core) through SU 3; dedicated N/S CSL pair from SU 4, E/W leaf+spine from SU 5 (ERA-00014-001). Air-tested at default (SU 3) and largescale (SU 8); the intermediate SU 4 GSL stage was not a campaign cell. See [support matrix](docs/ARCH_SUPPORT_MATRIX.md) |
 | `2-4-5-800` | 2 | 4 | 5 | 800 Gbps | **Multi-tier dedicated-GPU dual-plane** (GB300 NVL72 Mini-Cloud) |
 | `2-8-9-800` | 2 | 8 | 9 | 800 Gbps | **Dual-plane** (CSL + GSL) |
-| `2-8-9-400-SP` | 2 | 8 | 9 | 400 Gbps | **Dedicated-GPU single-plane** (CSL + GSL plane 1; `2-8-9-800` minus plane 2) |
+| `2-8-9-400-SP` | 2 | 8 | 9 | 400 Gbps | **Dedicated-GPU B300 single-plane** (CSL + GSL plane 1; separate first-class architecture) |
+| `2-2-3-400` | 2 | 2 | 3 | 400 Gbps | Converged (core), as `2-4-3-200` with 2 GPUs per node |
+| `2-2-1-NA` | 2 | 2 | 1 | none (no E/W network) | **Inference only**: converged N/S pair, no E/W fabric |
+| `2-4-1-NA` | 2 | 4 | 1 | none (no E/W network) | **Inference only**: converged N/S pair, no E/W fabric |
+| `2-8-1-NA` | 2 | 8 | 1 | none (no E/W network) | **Inference only**: converged N/S pair, no E/W fabric |
 
 
 ### Converged vs dual-plane fabric
 
 - **Converged (`core-*` switches):** one switch tier handles CPU/in-band,
   storage, support, OOB, *and* GPU east-west traffic on the same fabric.
-  Used by 2-4-3-200 / 2-4-5-400 / 2-8-5-200 / 2-8-9-400.
+  Used by 2-2-3-400 / 2-4-3-200 / 2-4-5-400 / 2-8-5-200 / 2-8-9-400.
 - **Dual-plane (`csl-*` + `gsl-plane1-*` + `gsl-plane2-*`):** CSL leaves
   carry CPU/in-band, storage, support, and OOB. The GPU fabric is split
   across two independent planes — `gsl-plane1-*` and `gsl-plane2-*` — each
@@ -94,8 +122,11 @@ network, in Gbps**.
   default workbooks give each plane its own GPU VLANs (plane 1: 900+,
   plane 2: 920+); the planes are L3-isolated by design.
   Used by 2-8-9-800 (HGX B300) and, multi-tier, by 2-4-5-800 (GB300 NVL72
-  Mini-Cloud). `2-8-9-400-SP` is the **single-plane** variant of 2-8-9-800
-  (GSL plane 1 only — the dual-plane default minus plane 2).
+  Mini-Cloud). `2-8-9-400-SP` is a separate first-class B300 single-plane
+  architecture (GSL plane 1 only); `2-8-9-800` is dual-plane only.
+- **Inference only (`2-2-1-NA`, `2-4-1-NA`, `2-8-1-NA`):** one converged N/S
+  switch pair and no GPU East/West fabric. These workbooks set
+  `inference_only_enabled = Yes`.
 
 See [`docs/ROLES.md`](docs/ROLES.md) for the full role taxonomy and
 [`docs/ARCH_SUPPORT_MATRIX.md`](docs/ARCH_SUPPORT_MATRIX.md) for per-arch scale
@@ -103,9 +134,19 @@ and validation status.
 
 ### Tested
 
-The October 7–9, 2026 campaign passed **48 final Air runs**: all eight
-architectures at default and largescale, in NOZTP, DHCP ZTP and switches-only
-modes, on Cumulus Linux 5.18.3 with L3 OOB. Full-server runs also passed
+**nc-v9 targets Cumulus Linux 5.19.0.** On 5.19.0, NVIDIA Air has run 11
+NOZTP release cells at default size (10 of the 12 architectures, with
+`2-2-1-NA` and `2-8-1-NA` not run, plus `2-8-9-800` L2 storage) and the
+`2-4-3-200` deep DHCP ZTP cell, which includes the EVPN multihoming failover
+check. Later targeted checks of `skip-evpn-imported` added three feature-check
+cells on 5.19.0, one of them largescale (`2-8-9-400-SP`), plus two
+edge-uplink-failure cells. No
+physical switch has run on 5.19.0. See
+[NVUE Version Compatibility](docs/NVUE_VERSION_COMPAT.md) for each run.
+
+The October 7–9, 2026 campaign passed **48 final Air runs**: the eight
+architectures shipped then, at default and largescale, in NOZTP, DHCP ZTP and
+switches-only modes, on Cumulus Linux 5.18.3 with L3 OOB. Full-server runs also passed
 all-rail connectivity checks. LDAP and the status page were disabled in that
 campaign; their earlier feature-specific coverage is listed separately.
 
@@ -118,20 +159,25 @@ support statement.
 The following rows are a subset of the matrix. A checkmark applies only to
 the named configuration or test, with any qualifications shown in the cell.
 
-| Feature | `2-4-3-200` | `2-8-5-200` / `2-4-5-400` | `2-8-9-400` | `2-8-5-400` | `2-4-5-800` | `2-8-9-800` | `2-8-9-400-SP` |
-|---------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Dedicated GPU (CSL N/S split from GSL E/W) | — | ✅ at scale | ✅ at scale | ✅ at scale | ✅ | ✅ | ✅ |
-| Multi-tier (dedicated spine switches) | — | — | ✅ at scale | ✅ at scale | ✅ | ✅ at scale | ✅ at scale |
-| Dual-plane GPU fabric | — | — | — | — | ✅ | ✅ | — |
-| L3 OOB underlay + EVPN | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| STORAGE VRF configuration (Air) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| External storage (STORAGE BGP to the storage peers, storage I/O) | untested | untested | untested | untested | untested | untested | untested |
-| Inter-VRF DHCP relay configuration (OOB + EXIT) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| SSH login banner configuration | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Air deploy — NOZTP (Node Instructions) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| LDAP (auto-detected from Excel) | ✅ | ✅ | ✅ | untested | ✅ default, L3 OOB, NOZTP | ✅ | untested |
-| Status page (HTTP report dashboard) | ✅ | ✅ | ✅ | untested | ✅ | ✅ | ✅ |
-| Shipped GPU VLAN mode (all-rail connectivity) | ✅ per_rail | ✅ per_rail | ✅ per_rail | ✅ per_rail | ✅ per_rail_per_plane | ✅ per_rail_per_plane | ✅ per_rail |
+| Feature | `2-4-3-200` | `2-8-5-200` / `2-4-5-400` | `2-8-9-400` | `2-8-5-400` | `2-4-5-800` | `2-8-9-800` | `2-8-9-400-SP` | `2-2-1-NA` / `2-4-1-NA` / `2-8-1-NA` | `2-2-3-400` |
+|---------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Dedicated GPU (CSL N/S split from GSL E/W) | — | ✅ at scale | ✅ at scale | ✅ at scale | ✅ | ✅ | ✅ | — | — |
+| Multi-tier (dedicated spine switches) | — | — | ✅ at scale | ✅ at scale | ✅ | ✅ at scale | ✅ at scale | — | — |
+| Dual-plane GPU fabric | — | — | — | — | ✅ | ✅ | — | — | — |
+| L3 OOB underlay + EVPN | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | untested | ✅ default (SU 5), NOZTP |
+| STORAGE VRF configuration (Air) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | untested | ✅ default (SU 5), NOZTP |
+| External storage (STORAGE BGP to the storage peers, storage I/O) | untested | untested | untested | untested | untested | untested | untested | untested | untested |
+| Inter-VRF DHCP relay configuration (OOB + EXIT) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | untested | ✅ default (SU 5), NOZTP |
+| SSH login banner configuration | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | untested | ✅ default (SU 5), NOZTP |
+| Air deploy — NOZTP (Node Instructions) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | untested | ✅ default (SU 5) |
+| LDAP (auto-detected from Excel) | ✅ | ✅ | ✅ | untested | ✅ default, L3 OOB, NOZTP | ✅ | untested | untested | untested |
+| Status page (HTTP report dashboard) | ✅ | ✅ | ✅ | untested | ✅ | ✅ | ✅ | untested | untested |
+| Shipped GPU VLAN mode (all-rail connectivity) | ✅ per_rail | ✅ per_rail | ✅ per_rail | ✅ per_rail | ✅ per_rail_per_plane | ✅ per_rail_per_plane | ✅ per_rail | — | ✅ per_rail, default (SU 5), NOZTP |
+
+These checkmarks come from Cumulus Linux 5.18.3 runs. The LDAP checkmarks
+also predate nc-v9's anonymous LDAP bind. Server bonds are active-backup; the
+matrix's [EVPN multihoming section](docs/ARCH_SUPPORT_MATRIX.md#evpn-multihoming-and-server-bonds)
+says what failover testing covers.
 
 ## Features
 
@@ -152,23 +198,27 @@ the named configuration or test, with any qualifications shown in the cell.
   Air and physical targets. Other placeholders such as `CHANGE_ME` remain
   rejected. Use unique passwords for production; see
   [`SECURITY.md`](SECURITY.md) for credential handling.
-- **SSH host-key checking is disabled** in `ansible.cfg` for lab/Air use.
-  If you're running this against production hardware on an untrusted
-  network, re-enable `host_key_checking` and populate `known_hosts` first.
-  See [Security Considerations](#security-considerations) below.
-- **Don't run this tool on a multi-user host** (bastion, shared jump box,
-  CI runner with other tenants) until the `sshpass` refactor ships.
-  `restart-ldap-switches`, `push-switch-configs` and the Air `ProxyCommand`
-  still expose passwords in process arguments, which makes them visible in
-  `ps auxww` to any other local user during those steps (the `validate-*`
-  playbooks pass them on stdin instead; see [`SECURITY.md`](SECURITY.md)). The long-term
-  fix is SSH key-based auth end-to-end.
+- **SSH host-key checking is disabled** for lab/Air use, in `ansible.cfg`
+  and in SSH commands that set `StrictHostKeyChecking=no` themselves, such
+  as the switch connections of `make validate-config`. Re-enabling
+  `host_key_checking` in `ansible.cfg` does not turn host-key checking on
+  for those commands, and the tool has no single setting that does. On
+  production hardware, run it only over a trusted management network. See
+  [Security Considerations](#security-considerations) below.
+- **Passwords stay out of process arguments** on the host running the tool
+  and on the jump host: every `sshpass` call uses `sshpass -e`, with
+  `SSHPASS` only in the environment of the process that needs it. One
+  exposure remains on the hosts being configured: the switch password on each
+  switch during `make push-switch-configs`, unless it already verifies; see
+  [`SECURITY.md`](SECURITY.md).
 - **If a deploy fails mid-flight**, see [`docs/MANUAL_FALLBACK_GUIDE.md`](docs/MANUAL_FALLBACK_GUIDE.md)
   for the manual Air-deployment path (legacy L2 OOB only — uses Node
   Instructions + Ansible from `dhcp-oob`).
-- **Test coverage is uneven.** Parser/template/topology have unit tests;
-  the Air API client and several utility scripts do not yet. Bugs in
-  those paths will surface as runtime errors rather than test failures.
+- **Test coverage is uneven.** Parser/template/topology have unit tests.
+  The Air API client is tested against mocked HTTP responses (for example
+  `tests/test_airlib_auth.py`); no unit test talks to live NVIDIA Air, so
+  problems only the real Air API shows surface at runtime. Several utility
+  scripts have no unit tests.
 
 ---
 
@@ -178,14 +228,14 @@ the named configuration or test, with any qualifications shown in the cell.
 
 > **macOS users:** After creating your venv, run `pip install certifi` before any other commands to avoid SSL certificate errors when connecting to NVIDIA Air.
 
-### Option A: Download a release tarball
+### Option A: Download a release zip
 
-Download the latest `nc-v<version>.tar.gz` from the
+Download the latest `nc-v<version>.zip` from the
 [GitHub Releases page](https://github.com/NVIDIA/enterprise-ras/releases).
 
 ```bash
-tar -xzf nc-v<version>.tar.gz
-cd nc-v<version>/
+unzip nc-v<version>.zip
+cd net-configurator/
 
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
@@ -204,7 +254,7 @@ source .venv/bin/activate        # Linux/macOS
 pip install -r requirements.txt
 
 # Verify
-ansible --version    # should show 2.21.4+
+ansible --version    # should show 2.21.6+
 make help            # list available commands
 ```
 
@@ -248,9 +298,17 @@ and used exactly as written when it is filled — see the guide's
 | `2-4-5-800` | `input/sample-2-4-5-800.xlsx` | 2 CPU, 4 GPU, 5 NIC, 800G — multi-tier dedicated-GPU dual-plane |
 | `2-8-9-800` | `input/sample-2-8-9-800.xlsx` | 2 CPU, 8 GPU, 9 NIC, 800G — dual-plane (CSL + GSL) |
 | `2-8-9-400-SP` | `input/sample-2-8-9-400-SP.xlsx` | 2 CPU, 8 GPU, 9 NIC, 400G — dedicated-GPU single-plane |
+| `2-2-3-400` | `input/sample-2-2-3-400.xlsx` | 2 CPU, 2 GPU, 3 NIC, 400G — converged |
+| `2-2-1-NA` | `input/sample-2-2-1-NA.xlsx` | 2 CPU, 2 GPU, 1 NIC — inference only, no E/W fabric |
+| `2-4-1-NA` | `input/sample-2-4-1-NA.xlsx` | 2 CPU, 4 GPU, 1 NIC — inference only, no E/W fabric |
+| `2-8-1-NA` | `input/sample-2-8-1-NA.xlsx` | 2 CPU, 8 GPU, 1 NIC — inference only, no E/W fabric |
 
 These sample files have `site_name` set to `sample` so they import to their own
 directory (`input/<arch>/sample/`) without overwriting the committed defaults.
+
+Every shipped example has routed storage uplinks. For L2 storage, with or
+without EVPN multihoming, see the guide's
+[Choosing a storage workbook](docs/EXCEL_CONFIGURATION_GUIDE.md#choosing-a-storage-workbook).
 
 **Largescale samples** — for each architecture there is also a
 `input/largescale-<arch>.xlsx` sized to the largest scale verified in Air using
@@ -285,6 +343,10 @@ make deploy EXCEL=~/my-deployment.xlsx
 | `2-4-5-800` | `input/2-4-5-800/default/2-4-5-800.xlsx` |
 | `2-8-9-800` | `input/2-8-9-800/default/2-8-9-800.xlsx` |
 | `2-8-9-400-SP` | `input/2-8-9-400-SP/default/2-8-9-400-SP.xlsx` |
+| `2-2-3-400` | `input/2-2-3-400/default/2-2-3-400.xlsx` |
+| `2-2-1-NA` | `input/2-2-1-NA/default/2-2-1-NA.xlsx` |
+| `2-4-1-NA` | `input/2-4-1-NA/default/2-4-1-NA.xlsx` |
+| `2-8-1-NA` | `input/2-8-1-NA/default/2-8-1-NA.xlsx` |
 
 Each template is pre-configured with default values. Update the sheets for your deployment:
 
@@ -384,7 +446,7 @@ make switch-ztp-deploy
 make validate-ztp-direct
 ```
 
-> **Physical ZTP is supported in nc-v8.** Set `deploy_in_air = No` on the
+> **Physical ZTP is supported in nc-v9.** Set `deploy_in_air = No` on the
 > Deployment sheet, fill in each switch's **ZTP MAC Address** on Switch Data,
 > and give it a mgmt IP inside its OOB VLAN subnet. The ZTP server then
 > reserves that IP for that MAC and serves its config; no Air nodes, air-mgmt
@@ -474,12 +536,16 @@ cat /var/log/autoprovision    # ZTP log on the switch
 make validate-all
 ```
 
-This runs five validation phases (in order):
+This runs seven validation phases (in order):
 1. Topology validation (generated topology matches wiremap)
 2. Config comparison (running switch config matches generated config)
 3. ZTP validation (switches received correct configs via ZTP server)
 4. Switch operational health (clean config apply + BGP sessions Established + EVPN ES/VNI + interface state)
 5. Server validation (bonds, VLANs, connectivity, LLDP on all servers) — auto-reported **N/A** on switches-only sims
+6. LLDP switch-to-host cabling vs the Wire Map (`validate-lldp-hosts`) — **N/A** on switches-only sims
+7. LLDP switch-to-switch cabling vs the Wire Map (`validate-lldp-switches`; Air or physical expectations follow the workbook's `Deploy in Air`)
+
+A failing phase is reported and the LLDP phases always run; only a failed config canary (phase 2) skips phases 3–5. `validate-all` exits non-zero at the end if any phase failed.
 
 > **On-prem / physical note:** `make validate-all` and the individual
 > `validate-config` / `validate-ztp` / `validate-switch-health` /
@@ -505,7 +571,7 @@ Choose the right command based on where you are in the workflow:
 | `make deploy EXCEL=...` | Starting from scratch, deploying to **NVIDIA Air** | Validate + import + generate + Air sim + ZTP + server config (all-in-one; **Air only**) |
 | `make deploy-switches-only EXCEL=...` | Want to test just the **switch fabric** — no server VMs | Switches-only / no-ZTP Air sim: server VMs omitted, full switch config applied, server-facing ports left as stubs (smaller sim, less budget) |
 | `make deploy-exclude-servers EXCEL=...` | Air deploy without server config | Same as `make deploy` but skips server Node Instructions (server VMs stay in the sim) |
-| `make switch-ztp-deploy` | Deploying to **physical hardware** (or Air sim already exists) | OOB setup + LDAP + generate + ZTP server setup |
+| `make switch-ztp-deploy` | Deploying to **physical hardware** (or Air sim already exists) | generate + OOB setup + LDAP + ZTP server setup + status page |
 | `make air-full-deploy` | Excel already imported, need to (re)deploy to Air | Generate + create Air sim + ZTP deploy |
 | `make generate` | Just want to create configs without deploying | Excel to inventory + configs + topology |
 
@@ -535,9 +601,9 @@ If `SITE` is not specified, it defaults to `default`.
 
 **Case doesn't matter.** Variable names are accepted in any case —
 `site=`, `Site=` and `SITE=` all reach `SITE`, and the same applies to every
-operator-facing variable (`EXCEL`, `LDAP`, `NOZTP`, `SIM`, `FORCE`, …). Values
+operator-facing variable (`EXCEL`, `LDAP`, `NOZTP`, `SIM`, `FORCE`, `ON_AIR`, …). Values
 are matched case-insensitively too: `arch=2-8-9-400-sp` resolves to
-`2-8-9-400-SP`, and `site=CUSTOMER-A` finds an existing `customer-a` (an exact
+`2-8-9-400-SP`, `on_air=YES` means `ON_AIR=1`, and `site=CUSTOMER-A` finds an existing `customer-a` (an exact
 directory always wins; a case-only match is applied with a warning naming both
 spellings; `EXCEL=`-driven targets skip it because the arch comes from the
 workbook, not the current context). One exception: `make secrets` refuses a
@@ -611,13 +677,16 @@ sudo ztp -r
 ### Full validation
 
 ```bash
-make validate-all         # Runs all five phases below (via-server):
+make validate-all         # Runs all seven phases below (via-server):
                           #   1. Topology vs wiremap
                           #   2. Running config vs generated config
                           #   3. ZTP status on switches
                           #   4. Switch operational health (apply/BGP/EVPN)
                           #   5. Server architecture (bonds, VLANs, connectivity)
                           #      — N/A on switches-only sims
+                          #   6. LLDP switch-to-host vs Wire Map (N/A on switches-only)
+                          #   7. LLDP switch-to-switch vs Wire Map
+                          #   A failure never stops the LLDP phases; exit is non-zero at the end
 ```
 
 ### Individual validation commands
@@ -629,6 +698,8 @@ make validate-ztp-direct                        # ZTP success (direct SSH)
 make validate-ztp                               # ZTP success (via the OOB jump host)
 make validate-config                            # Running config vs generated config
 make validate-servers                           # Server config (bonds, VLANs, connectivity)
+make validate-lldp-hosts                        # Server NIC <-> switch port cabling vs Wire Map (LLDP)
+make validate-lldp-switches                     # Switch <-> switch cabling vs Wire Map (LLDP, no servers needed)
 make validate-ping-matrix                       # Full server-to-server ping matrix (all VLANs)
 make validate                                   # Ansible playbook syntax check
 ```
@@ -657,7 +728,7 @@ make deploy EXCEL=/path/to/config.xlsx                   # Full pipeline: valida
 make deploy-switches-only EXCEL=/path/to/config.xlsx     # Switch fabric only — server VMs omitted from the sim (validate-all reports Servers N/A)
 make deploy-exclude-servers EXCEL=/path/to/config.xlsx   # Same but skips server config (server VMs stay; run deploy-servers-via-jump afterwards)
 make air-full-deploy                                     # Generate + create Air sim + ZTP deploy
-make switch-ztp-deploy                    # OOB + LDAP + generate + ZTP server (Air sim must exist)
+make switch-ztp-deploy                    # generate + OOB + LDAP + ZTP server + status page (Air sim must exist)
 make switch-ztp-deploy LDAP=1             # Force LDAP even if not set in Excel
 ```
 
@@ -829,6 +900,7 @@ server_ansible_password: "nvidia"          # SSH to servers
 ansible_become_password: "nvidia"          # sudo (deploy-servers, deploy-servers-via-jump, ztp-setup, oob-setup, restart-ldap-direct still prompt)
 switch_password: "Cumu1usLinux!"           # Password set on switches during ZTP
 ldap_admin_password: "Ldap@123"            # LDAP bind password
+ldap_user_default_password: "Cumu1usLinux!"  # Default LDAP user password
 status_page_username: "era"                # Report / status-page basic-auth user
 status_page_password: "CHANGE_ME"          # Report / status-page basic-auth password
 ```
@@ -840,7 +912,11 @@ make secrets                          # shared template inventories/secrets.yml 
 make secrets ARCH=2-8-5-200 SITE=x    # one deployment's copy (ARCH is optional here on purpose)
 ```
 
-It prompts for active keys, skips both LDAP passwords when deployment settings disable LDAP, and lets shared-template authors skip LDAP (default no). Deployment mode checks the workbook and generated inventory; unknown deployment state still requires a valid LDAP user password. It rejects switch passwords that fail the ERA switch-password policy on the spot (same rules as `make generate`), offers `ansible-vault encrypt` at the end, and re-runs safely on an already-encrypted file. See `make help-secrets`.
+Existing sites keep their own `secrets.yml` when the shared template changes.
+If Step 0b still reports a placeholder, run `make secrets` with the `ARCH` and
+`SITE` from the error path. [Troubleshoot a site password](docs/SECRETS_AND_VAULT.md#step-0b-still-reports-a-placeholder-after-you-set-a-password).
+
+The wizard prompts for active keys, skips both LDAP passwords when deployment settings disable LDAP, and lets shared-template authors skip LDAP (default no). Deployment mode checks the workbook and generated inventory; unknown deployment state still requires a valid LDAP user password. It rejects switch passwords that fail the ERA switch-password policy on the spot (same rules as `make generate`), offers `ansible-vault encrypt` at the end, and re-runs safely on an already-encrypted file. See `make help-secrets`.
 
 > **Report / status-page server.** Off by default (`status_page_enabled: No` in every
 > shipped workbook). When `status_page_enabled: Yes` is set in the
@@ -856,6 +932,11 @@ It prompts for active keys, skips both LDAP passwords when deployment settings d
 > endpoints (`/scripts/`, `/configs/`, `/authorized_keys`); the dashboard, `/reports/`,
 > `/licenses/` and `/images/` return 404, and the deploy removes a dashboard and
 > `.htpasswd` left by an earlier enabled install.
+
+> **Ansible output is sensitive.** `no_log` does not hide every secret. Run
+> without `-v` flags, leave `ANSIBLE_LOG_PATH` unset, and keep captured output
+> and CI logs access-restricted. See
+> [SECURITY.md → Ansible output and logs are sensitive](SECURITY.md#ansible-output-and-logs-are-sensitive).
 
 ### Encrypt with Ansible Vault (recommended for production)
 
@@ -911,15 +992,12 @@ SSH host key checking is **disabled by default** across this project. This is in
 The settings that control this behavior:
 
 - **`ansible.cfg`** -- `host_key_checking = False` (line 6) disables Ansible's built-in check, and `StrictHostKeyChecking=no` in `ssh_args` (line 26) disables the OpenSSH-level check. Both also suppress known_hosts warnings via `/dev/null`.
-- **`scripts/airlib/ssh.py`** -- The `SSH_STRICT_OFF` constant passes the same `-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null` flags to SSH commands issued by the Air deployment scripts.
+- **`scripts/airlib/ssh.py`** -- The `SSH_STRICT_OFF` constant passes the same `-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null` flags to SSH commands issued by the Air deployment scripts; `build_ssh_command()` starts every command with it.
+- **`playbooks/validate-config.yml`** -- The switch connections run `sshpass -e ssh $OPTS` from the jump host, and `OPTS` sets `StrictHostKeyChecking=no` and `UserKnownHostsFile=/dev/null`. `ansible.cfg` does not apply to these commands.
+- **`playbooks/push-switch-configs.yml`** -- The first play (bootstrap switch password) runs its probe and password change with `sshpass`/`expect` from the host running the tool, using `_ssh_opts`, which sets the same two options. The later plays use Ansible's own connection, which follows `ansible.cfg`.
+- Several other playbooks and probe scripts, and `playbooks/vars/air_proxy.yml` for Air runs, also pass `StrictHostKeyChecking=no` on their own SSH commands.
 
-**For production deployments**, re-enable host key verification to protect against man-in-the-middle attacks:
-
-1. In `ansible.cfg`, set `host_key_checking = True` and remove `-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null` from `ssh_args`
-2. In `scripts/airlib/ssh.py`, update the `SSH_STRICT_OFF` constant to remove the flags (or set it to an empty string)
-3. Pre-populate `~/.ssh/known_hosts` with the expected host keys for your switches before running any playbooks
-
-These changes are not needed for Air simulations or lab environments where node identities are ephemeral.
+Editing `ansible.cfg` alone does not turn host-key checking on for the commands that set these options themselves, and the tool has no single setting that does. Turning it on everywhere means changing each of those commands and pre-populating `~/.ssh/known_hosts`; that configuration is not shipped or tested. On production hardware, run the tool only over a trusted, isolated management network (see [`SECURITY.md`](SECURITY.md)).
 
 ---
 
@@ -941,7 +1019,7 @@ These changes are not needed for Air simulations or lab environments where node 
 
 **"architecture key not found"**
 - Open the Excel file and confirm the Deployment sheet has an `architecture` row
-- The value must be one of: `2-4-3-200`, `2-4-5-400`, `2-4-5-800`, `2-8-5-200`, `2-8-5-400`, `2-8-9-400`, `2-8-9-800`, `2-8-9-400-SP`
+- The value must be one of the architectures `make list-archs` prints (12 in this release)
 
 **"SameFileError" during import**
 This happens when your Excel file already lives at the exact destination
@@ -1106,9 +1184,9 @@ ldapsearch -x -H ldap://<server-ip>          # Test LDAP server directly
 
 ### Validation Failures
 
-After deploying, `make validate-all` runs the full validation suite in five
-phases: topology, running-config comparison, ZTP, switch health, and server
-checks. When a stage fails, run the individual targets to narrow it down:
+After deploying, `make validate-all` runs the full validation suite in seven
+phases: topology, running-config comparison, ZTP, switch health, server
+checks, and LLDP cabling (switch-to-host, then switch-to-switch). When a stage fails, run the individual targets to narrow it down:
 
 ```bash
 make validate-topology     # Air topology vs. wiremap
@@ -1116,6 +1194,8 @@ make validate-config       # Running switch config vs. generated config
 make validate-ztp          # ZTP status on switches
 make validate-switch-health  # Switch apply/BGP/EVPN health
 make validate-servers      # Server bonds, VLANs, connectivity
+make validate-lldp-hosts   # Server NIC <-> switch port cabling vs Wire Map
+make validate-lldp-switches  # Switch <-> switch cabling vs Wire Map
 make validate-ping-matrix  # Full server-to-server ping matrix across VLANs
 ```
 
@@ -1138,9 +1218,15 @@ make validate-ping-matrix  # Full server-to-server ping matrix across VLANs
   config did not land. Re-run `make deploy-servers` (direct SSH) or
   `make deploy-servers-via-jump` (Air, via the OOB jump host).
 - **`validate-ping-matrix` flags failures:** confirm the VRF routing
-  rules. INBAND members (compute/support/storage) can cross-ping; the
-  GPU/East-West network is intentionally isolated, and OOB never leaks
-  into INBAND — failures across those boundaries are *expected*. On the
+  rules. Each host is in the VRF of its role's VLAN (compute: CPU,
+  support: Support, storage: Storage, from the Network Data sheet); hosts
+  in the same VRF can cross-ping. Pings between VRFs (e.g. a Support or
+  Storage VLAN in its own VRF, the isolated GPU/East-West network, OOB)
+  are *expected* to fail, and count as isolated only when ping ran and
+  reported the loss; a probe that could not run (SSH, bind or route error,
+  no ping output) is reported as a probe error and fails. Every ping's
+  command, exit code and statistics line is in `ping-matrix-probes.txt`
+  beside the report. On the
   dual-plane `2-8-9-800` architecture, GPU↔GPU pings *across* planes
   are also expected to fail, since each plane is a separate fabric.
 - **`validate-topology` fails:** the generated topology references a

@@ -121,3 +121,63 @@ def test_cl_names_converged_at_ns_tiers_1():
 def test_cl_names_singletons_at_ns_tiers_2():
     g = _groupset(["cl-01", "cl-02"], ns_tiers=2)
     assert frozenset({"cl-01"}) in g and frozenset({"cl-02"}) in g
+
+
+# ── Function-first grouping (issue #112, ADR-0057) ─────────────────────────
+
+def _rolegroups(names, roles, ns_tiers=1):
+    return {frozenset(g) for g in a.partition_asn_groups(names, ns_tiers, roles=roles)}
+
+
+def test_renamed_core_pair_groups_by_function():
+    g = _rolegroups(["dc1-core-a", "dc1-core-b"],
+                    {"dc1-core-a": "core", "dc1-core-b": "core"})
+    assert frozenset({"dc1-core-a", "dc1-core-b"}) in g
+
+
+def test_renamed_csl_and_cl_converged_by_function():
+    roles = {"ns-a": "csl", "ns-b": "csl", "edge-x": "cl"}
+    g = _rolegroups(list(roles), roles, ns_tiers=1)
+    assert frozenset(roles) in g
+    g2 = _rolegroups(list(roles), roles, ns_tiers=2)
+    assert all(frozenset({n}) in g2 for n in roles)
+
+
+def test_renamed_gs_spine_pair_groups_by_function():
+    roles = {"sp1a": "gs-plane1", "sp1b": "gs-plane1",
+             "sp2a": "gs-plane2", "sp2b": "gs-plane2"}
+    g = _rolegroups(list(roles), roles)
+    assert frozenset({"sp1a", "sp1b"}) in g
+    assert frozenset({"sp2a", "sp2b"}) in g
+
+
+def test_renamed_collapsed_gpu_leaves_pair_by_function():
+    roles = {"leaf-a": "gsl-plane1", "leaf-b": "gsl-plane1",
+             "leaf-c": "gl-plane2", "leaf-d": "gl-plane2"}
+    g = _rolegroups(list(roles), roles)
+    assert frozenset({"leaf-a", "leaf-b"}) in g
+    assert frozenset({"leaf-c", "leaf-d"}) in g
+
+
+def test_renamed_spined_leaves_count_by_function_plane():
+    roles = {f"e{i}": "gl-plane1" for i in range(4)}
+    g = _rolegroups(list(roles), roles)
+    assert all(frozenset({n}) in g for n in roles)
+
+
+def test_function_overrides_misleading_hostname():
+    # A switch NAMED like a core but declared as an OOB switch is not core.
+    roles = {"core-01": "core", "core-02": "oob-switch"}
+    g = _rolegroups(list(roles), roles)
+    assert frozenset({"core-01"}) in g and frozenset({"core-02"}) in g
+
+
+def test_renamed_oob_switches_stay_singletons():
+    roles = {"mgmt-a": "oob-switch", "mgmt-b": "oob-switch"}
+    g = _rolegroups(list(roles), roles)
+    assert frozenset({"mgmt-a"}) in g and frozenset({"mgmt-b"}) in g
+
+
+def test_blank_function_falls_back_to_hostname():
+    g = _rolegroups(["core-01", "core-02", "dc1-core-a"], {"dc1-core-a": "core"})
+    assert frozenset({"core-01", "core-02", "dc1-core-a"}) in g

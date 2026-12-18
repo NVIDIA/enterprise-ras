@@ -17,7 +17,7 @@ SPDX-License-Identifier = "MIT"
 
 # Binary workbooks: shipped intake forms, documentation samples and test fixtures.
 [[annotations]]
-path = ["input/**.xlsx", "docs/optional-overrides.xlsx", "tests/fixtures/**.xlsx"]
+path = ["input/**.xlsx", "docs/optional-overrides.xlsx", "tests/fixtures/**.xlsx", "tests/fixtures/**.json"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved."
 SPDX-License-Identifier = "MIT"

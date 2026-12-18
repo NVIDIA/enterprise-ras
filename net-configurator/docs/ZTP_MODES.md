@@ -3,44 +3,71 @@
 
 # ZTP Modes: DHCP vs Static IP
 
-> **Note:** The ERA automation tool uses an Excel-driven workflow. ZTP mode selection,
-> MAC addresses, and IP settings described below are configured in the Excel template
-> (the Deployment and Switch Data sheets) and applied automatically when you run `make generate`.
-> This document is provided as a reference for understanding the ZTP modes and
-> troubleshooting.
+> **Note:** The workbook has no ZTP-mode field. `make generate` sets each
+> switch's generated `ip_assignment_mode` from the Deployment sheet's
+> `deploy_in_air` row; see [What Deploy in Air generates](#what-deploy-in-air-generates).
+> This document is a reference for the generated modes and for troubleshooting.
 
-This repository supports two modes for Zero Touch Provisioning (ZTP), allowing you to provision switches regardless of whether they use DHCP or static IP addresses.
+Two things in this document have similar names but are separate:
+
+- **DHCP during ZTP bootstrap:** a factory-fresh switch, in Air or physical,
+  requests an address over DHCP and receives the ZTP script URL (option 239)
+  from the ZTP server.
+- **The generated `ip_assignment_mode` field** in each switch's `host_vars`:
+  `dhcp` for an Air site, `static` for a physical site. A physical switch
+  generated as `static` still bootstraps over DHCP when its Switch Data row has
+  a ZTP MAC Address (see [DHCP Server Configuration](#dhcp-server-configuration-1)).
 
 ## Table of Contents
 
+- [What Deploy in Air generates](#what-deploy-in-air-generates)
 - [Overview](#overview)
 - [DHCP Mode (Automatic)](#dhcp-mode-automatic)
 - [Static IP Mode (Manual)](#static-ip-mode-manual)
-- [Mixed Mode](#mixed-mode)
 - [Configuration](#configuration)
 - [Manual ZTP Execution](#manual-ztp-execution)
 - [Troubleshooting](#troubleshooting)
 
 ---
 
+## What Deploy in Air generates
+
+`deploy_in_air` (Deployment sheet) sets the mode for every switch in the site.
+There is no per-switch mode and no mixed mode.
+
+| `deploy_in_air` | Generated `ip_assignment_mode` | Switch `ansible_host` | Switch `mac_address` |
+|---|---|---|---|
+| `Yes` (default) | `dhcp` | auto-assigned air-mgmt IP | generated from the switch name, matching the Air topology |
+| `No` | `static` | Switch Data mgmt IP | Switch Data **ZTP MAC Address** (none when blank) |
+
+### Do not hand-edit `ip_assignment_mode`
+
+- **`make generate` overwrites hand edits.** It rewrites every switch's
+  `host_vars` file and the generated inventory from the workbook. The only
+  exception is the `ztp_interfaces` renames described under
+  [Physical ZTP](#physical-ztp).
+- **`dhcp` on a physical switch can disable BFD offload.** The delivery paths
+  (`push-switch-configs`, the ZTP server and the status page setup) treat
+  `dhcp` as Air (Cumulus VX). For any switch set to `dhcp` they rewrite
+  `nv set router bfd offload enabled` to `nv set router bfd offload disabled`.
+  Core, CSL and CL configs carry that line, so a physical core, CSL or CL
+  switch set to `dhcp` by hand can be delivered with BFD offload disabled.
+  `validate-config` applies the same rewrite before it compares, so it does not
+  report the difference.
+
 ## Overview
 
 ### DHCP Mode (Default)
-- **Use Case**: New switches, lab environments, NVIDIA Air simulations
+- **Generated for**: every switch of an Air site (`deploy_in_air = Yes`, the default)
 - **How it works**: Switch boots → DHCP assigns IP → DHCP option 239 provides ZTP script URL → Switch auto-executes script
 - **Advantages**: Fully automated, no manual intervention needed
-- **Requirements**: Switch MAC address in inventory (for static IP assignment via DHCP)
+- **Requirements**: Switch MAC address in inventory (generated to match the Air topology)
 
 ### Static IP Mode
-- **Use Case**: Production switches with pre-configured IPs, manual provisioning workflows
-- **How it works**: Switch has static IP → Admin manually triggers ZTP → Switch downloads and applies config
-- **Advantages**: Compatible with existing IP schemes, more control over deployment timing
+- **Generated for**: every switch of a physical site (`deploy_in_air = No`)
+- **How it works**: The switch is managed at its Switch Data mgmt IP. With a ZTP MAC Address, a factory-fresh switch bootstraps over DHCP from a reservation at that IP. Without one, an admin triggers ZTP manually or pushes the configs.
+- **Advantages**: Uses your own management addresses
 - **Requirements**: Network connectivity to ZTP server
-
-### Mixed Mode
-- **Use Case**: Environments with both new and existing switches
-- **How it works**: Configure each switch individually as DHCP or static
-- **Advantages**: Maximum flexibility
 
 ---
 
@@ -61,11 +88,11 @@ make import EXCEL=your-config.xlsx
 make generate
 ```
 
-MAC addresses are read from the Switch Data sheet's "ZTP MAC Address" column. If left blank,
-MACs are auto-generated. IP assignment mode defaults to DHCP for ZTP deployments.
+With `deploy_in_air = Yes` (the default), the parser sets
+`ip_assignment_mode: dhcp` and generates each switch's eth0 MAC from its name,
+so it matches the VM in the Air topology.
 
-> **Note:** MAC addresses and IP assignment mode are configured in the Excel template
-> and applied automatically during import and generation.
+> **Note:** The mode is not a workbook field. It follows `deploy_in_air`.
 
 ### Generated Configuration
 
@@ -113,15 +140,17 @@ dhcp-option=interface:eth1,239,http://10.0.0.100/scripts/ztp.sh
 
 ### Configuration
 
-Configure static IPs in the Excel Switch Data sheet and import:
+Set `deploy_in_air = No` in the Deployment sheet, give each switch its mgmt IP
+in Switch Data, then import:
 
 ```bash
 make import EXCEL=your-config.xlsx
 make generate
 ```
 
-> **Note:** Static IP mode is configured per-switch in the Excel template or by
-> editing `host_vars` after generation.
+> **Note:** `static` applies to every switch of a physical site. It cannot be
+> set per switch in the workbook, and `make generate` overwrites an edit to
+> `host_vars`.
 
 ### Generated Configuration
 
@@ -131,7 +160,7 @@ The pipeline generates `output/<arch>/<site>/inventory/host_vars/{switch-name}.y
 ansible_host: "10.0.0.201"  # Pre-configured static IP
 hostname: "core-01"
 ip_assignment_mode: "static"
-# No MAC address required (but can be provided for documentation)
+mac_address: "48:b0:2d:aa:01:01"  # Switch Data ZTP MAC Address; omitted when blank
 # ... rest of config
 ```
 
@@ -178,6 +207,43 @@ names are kept when the inventory is regenerated, including by
 server host_vars (`dhcp-oob`, or `external-dhcp` / `utility`) are generated
 with `ansible_host: CHANGE_ME`: set them to your ZTP server and jump host. Then run
 `make switch-ztp-deploy` and, once the switches are up, `make validate-ztp-direct`.
+`switch-ztp-deploy` stops before Step 1, naming each of those files, while
+any of them still has `CHANGE_ME`.
+
+On a physical ZTP server, `setup-ztp-server` keeps the server's own upstream
+DNS resolvers. It reads them from `/run/systemd/resolve/resolv.conf` or
+`/etc/resolv.conf`, writes them to `/etc/resolv.conf` after
+`nameserver 127.0.0.1` and uses them as dnsmasq's `server=` upstreams.
+
+To choose them yourself, put them in
+`output/<arch>/<site>/inventory/group_vars/all/ztp_overrides.yml` (create it):
+
+```yaml
+---
+ztp_upstream_dns:
+  - 10.20.30.53
+  - 2001:db8::53
+```
+
+Generation never writes `inventory/group_vars/all/ztp_overrides.yml`, so it
+survives `make generate` and Step 1 of `make switch-ztp-deploy`. Do not put
+`ztp_upstream_dns` in `group_vars/all/main.yml`: that file is regenerated and
+the value is lost. Ansible loads the files in `group_vars/all/` in name order,
+so `ztp_overrides.yml` wins over `main.yml` and `secrets.yml`.
+
+The play checks the resolvers before it stops, disables or reconfigures any
+service, and stops with nothing changed when:
+- `ztp_upstream_dns` is not a non-empty list of IPv4/IPv6 addresses
+  (e.g. a bare string, a hostname, a CIDR or `2001:::53`);
+- the server has no non-loopback resolver and `ztp_upstream_dns` is not set;
+- the server uses split DNS: `resolvectl` sends some domains to different
+  servers than others. dnsmasq would forward every name to every server, so
+  set `ztp_upstream_dns` in `ztp_overrides.yml` instead.
+
+A server already set up by an earlier release has 8.8.8.8 / 8.8.4.4 in
+`/etc/resolv.conf`, and a re-run keeps them unless `ztp_upstream_dns` is set.
+Air sites keep 8.8.8.8 / 8.8.4.4. The DNS servers handed to switches over DHCP
+(option 6) are unchanged.
 
 `setup-ztp-server` creates a local account on the ZTP server (default
 `netadmin`) and publishes its SSH public key at `/ztp_server_key.pub`. To use a
@@ -191,29 +257,13 @@ Linux user name (`[a-z_][a-z0-9_-]`, at most 32 characters).
 
 ### Workflow
 
+Without a ZTP MAC Address (manual provisioning):
+
 1. **Switch boots** with static IP already configured
 2. **Admin decides** when to apply configuration
 3. **Manual ZTP triggered** (see methods below)
 4. **Configuration downloaded** from ZTP server
 5. **Configuration applied** by switch
-
----
-
-## Mixed Mode
-
-### Configuration
-
-Configure per-switch IP mode in the Excel template or edit `host_vars` after generation:
-
-```bash
-make import EXCEL=your-config.xlsx
-make generate
-```
-
-> **Note:** Mixed mode is achieved by setting `ip_assignment_mode` in each switch's
-> `host_vars` file after generation.
-
-Each switch gets its own `ip_assignment_mode` setting in `host_vars`.
 
 ---
 
@@ -288,35 +338,25 @@ sshpass -e ssh cumulus@core-01 \
 
 ## Configuration
 
-### Switching Between Modes
+### Changing the mode
 
-To change a switch from DHCP to static or vice versa:
+Change `deploy_in_air` in the Deployment sheet and run `make generate`. The
+change applies to every switch in the site. Do not edit `ip_assignment_mode`
+in `host_vars`: `make generate` overwrites it, and a physical core, CSL or CL
+switch set to `dhcp` can be delivered with BFD offload disabled (see
+[Do not hand-edit `ip_assignment_mode`](#do-not-hand-edit-ip_assignment_mode)).
 
-1. **Edit inventory**:
-   ```bash
-   vim output/<arch>/<site>/inventory/host_vars/core-01.yml
-   ```
+### Generated host_vars example
 
-2. **Change IP mode**:
-   ```yaml
-   ip_assignment_mode: "static"  # or "dhcp"
-   ```
-
-3. **Regenerate ZTP configuration**:
-   ```bash
-   make ztp-setup ARCH=<type>
-   ```
-
-### Manual Configuration
-
-You can also manually edit `output/<arch>/<site>/inventory/host_vars/{switch}.yml`:
+A generated `output/<arch>/<site>/inventory/host_vars/{switch}.yml` looks like
+this. Regenerate it instead of editing it:
 
 ```yaml
 ---
 ansible_host: "10.0.0.201"
 hostname: "core-01"
-mac_address: "44:38:39:00:01:01"  # Optional for static mode
-ip_assignment_mode: "dhcp"         # or "static"
+mac_address: "44:38:39:00:01:01"  # generated in Air; Switch Data ZTP MAC Address on a physical site
+ip_assignment_mode: "dhcp"         # "static" when deploy_in_air = No
 
 # Rest of switch configuration...
 post_login_message: |
@@ -408,18 +448,21 @@ router_id: "172.16.176.11"
 1. Download and inspect script
    ```bash
    # On switch
-   curl http://192.168.200.1/scripts/ztp.sh -o /tmp/ztp.sh
-   bash -x /tmp/ztp.sh  # Run with debug output
+   curl --fail --show-error http://192.168.200.1/scripts/ztp.sh -o /tmp/ztp.sh && bash -n /tmp/ztp.sh  # syntax check only
    ```
-2. Check configuration file exists
+   Do not run it to debug: it provisions the switch.
+2. Check the configuration script exists (the ZTP server serves
+   `configs/<hostname>-config.sh`)
    ```bash
    # Test from switch
-   curl http://192.168.200.1/configs/core-01.yaml
+   curl --fail --show-error http://192.168.200.1/configs/core-01-config.sh -o /tmp/core-01-config.sh
    ```
-3. Validate YAML syntax
+   `--fail` makes a missing file (HTTP 404) an error instead of saving the
+   error page as the script.
+3. If the download succeeded, check its shell syntax
    ```bash
    # On switch
-   python3 -c "import yaml; yaml.safe_load(open('/tmp/core-01.yaml'))"
+   bash -n /tmp/core-01-config.sh
    ```
 
 ### General Debugging
@@ -455,28 +498,17 @@ cat /var/lib/cumulus/ztp-complete
 
 ## Best Practices
 
-1. **Use DHCP mode** for:
-   - New deployments
-   - Lab/testing environments
-   - NVIDIA Air simulations
-   - Environments where you control IP addressing
+1. **Set `deploy_in_air = Yes`** (generated `dhcp`) for NVIDIA Air simulations.
 
-2. **Use static mode** for:
-   - Production environments with established IP schemes
-   - Security-sensitive environments
-   - Manual deployment workflows
-   - Switches behind firewalls or NAT
+2. **Set `deploy_in_air = No`** (generated `static`) for physical switches. Fill
+   in each switch's ZTP MAC Address so it can bootstrap over DHCP from its
+   reservation; without one, provision it manually.
 
-3. **Use mixed mode** for:
-   - Hybrid deployments
-   - Migration scenarios (old switches static, new switches DHCP)
-   - Multi-tenant environments
+3. **Regenerate instead of editing** `ip_assignment_mode` in `host_vars`.
 
 4. **Always test** in a lab environment before production deployment
 
-5. **Document** which switches use which mode in your inventory comments
-
-6. **Keep backups** of switch configurations before applying ZTP
+5. **Keep backups** of switch configurations before applying ZTP
 
 ---
 

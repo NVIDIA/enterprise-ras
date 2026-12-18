@@ -1,0 +1,1914 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+# ERA-221 phase 3, deep ZTP cell 2-4-3-200 on Cumulus VX 5.19.0 (pipeline 87340219).
+# NVUE ESI tables, bond0 and lldpctl: CI job 583420984's evpn-mh-failover.json
+# baseline and lldp-hosts-raw. Zebra ES detail: the release owner's live capture
+# of the same sim (2026-12-02 13:50 CST); the job did not collect it.
+=== core-01 nv show evpn multihoming esi -o json ===
+{
+ "03:44:38:39:ff:00:aa:00:00:0a": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond1s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870913,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:0b": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond1s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870914,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:0c": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond1s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870915,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:0d": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond1s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870916,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:14": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond2s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870925,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:15": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond2s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870926,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:16": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond2s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870927,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:17": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond2s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870928,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:1e": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond3s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870929,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:1f": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond3s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870930,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:20": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond3s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870931,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:21": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond3s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870932,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:28": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond4s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870933,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:29": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond4s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870934,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:2a": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond4s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870935,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:2b": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond4s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870936,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:32": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond5s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870937,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:33": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond5s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870938,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:34": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond5s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870939,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:35": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond5s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870940,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:fa": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond25s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870917,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:00:fb": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond25s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870918,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:00:fc": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond25s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870919,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:00:fd": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond25s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870920,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:01:04": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond26s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870921,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:01:05": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond26s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870922,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:01:06": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond26s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870923,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:01:07": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond26s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870924,
+  "vni-count": 3
+ }
+}
+=== core-02 nv show evpn multihoming esi -o json ===
+{
+ "03:44:38:39:ff:00:aa:00:00:0a": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond1s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870913,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:0b": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond1s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870914,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:0c": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond1s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870915,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:0d": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond1s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870916,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:14": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond2s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870925,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:15": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond2s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870926,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:16": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond2s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870927,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:17": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond2s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870928,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:1e": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond3s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870929,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:1f": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond3s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870930,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:20": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond3s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870931,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:21": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond3s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870932,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:28": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond4s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870933,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:29": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond4s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870934,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:2a": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond4s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870935,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:2b": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond4s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870936,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:32": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond5s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870937,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:33": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond5s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870938,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:34": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond5s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870939,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:35": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond5s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870940,
+  "vni-count": 2
+ },
+ "03:44:38:39:ff:00:aa:00:00:fa": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond25s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870917,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:00:fb": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond25s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870918,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:00:fc": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond25s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870919,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:00:fd": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond25s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870920,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:01:04": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond26s0",
+  "mac-count": 0,
+  "nexthop-group-id": 536870921,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:01:05": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond26s1",
+  "mac-count": 0,
+  "nexthop-group-id": 536870922,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:01:06": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond26s2",
+  "mac-count": 0,
+  "nexthop-group-id": 536870923,
+  "vni-count": 3
+ },
+ "03:44:38:39:ff:00:aa:00:01:07": {
+  "df-preference": 32767,
+  "flags": {
+   "bridge-port": "on",
+   "designated-forward": "on",
+   "local": "on",
+   "oper-up": "on",
+   "ready-for-bgp": "on"
+  },
+  "flags-string": "lf*bs",
+  "local-interface": "bond26s3",
+  "mac-count": 0,
+  "nexthop-group-id": 536870924,
+  "vni-count": 3
+ }
+}
+=== core-01 vtysh show evpn es detail json ===
+[
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:0a",
+  "accessPort": "bond1s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870913
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:0b",
+  "accessPort": "bond1s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870914
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:0c",
+  "accessPort": "bond1s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870915
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:0d",
+  "accessPort": "bond1s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870916
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:14",
+  "accessPort": "bond2s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870925
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:15",
+  "accessPort": "bond2s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870926
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:16",
+  "accessPort": "bond2s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870927
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:17",
+  "accessPort": "bond2s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870928
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:1e",
+  "accessPort": "bond3s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870929
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:1f",
+  "accessPort": "bond3s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870930
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:20",
+  "accessPort": "bond3s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870931
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:21",
+  "accessPort": "bond3s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870932
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:28",
+  "accessPort": "bond4s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870933
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:29",
+  "accessPort": "bond4s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870934
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:2a",
+  "accessPort": "bond4s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870935
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:2b",
+  "accessPort": "bond4s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870936
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:32",
+  "accessPort": "bond5s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870937
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:33",
+  "accessPort": "bond5s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870938
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:34",
+  "accessPort": "bond5s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870939
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:35",
+  "accessPort": "bond5s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870940
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:fa",
+  "accessPort": "bond25s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870917
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:fb",
+  "accessPort": "bond25s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870918
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:fc",
+  "accessPort": "bond25s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870919
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:fd",
+  "accessPort": "bond25s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870920
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:01:04",
+  "accessPort": "bond26s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870921
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:01:05",
+  "accessPort": "bond26s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870922
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:01:06",
+  "accessPort": "bond26s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870923
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:01:07",
+  "accessPort": "bond26s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870924
+ }
+]
+=== core-02 vtysh show evpn es detail json ===
+[
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:0a",
+  "accessPort": "bond1s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870913
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:0b",
+  "accessPort": "bond1s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870914
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:0c",
+  "accessPort": "bond1s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870915
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:0d",
+  "accessPort": "bond1s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870916
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:14",
+  "accessPort": "bond2s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870925
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:15",
+  "accessPort": "bond2s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870926
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:16",
+  "accessPort": "bond2s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870927
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:17",
+  "accessPort": "bond2s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870928
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:1e",
+  "accessPort": "bond3s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870929
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:1f",
+  "accessPort": "bond3s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870930
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:20",
+  "accessPort": "bond3s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870931
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:21",
+  "accessPort": "bond3s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870932
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:28",
+  "accessPort": "bond4s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870933
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:29",
+  "accessPort": "bond4s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870934
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:2a",
+  "accessPort": "bond4s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870935
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:2b",
+  "accessPort": "bond4s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870936
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:32",
+  "accessPort": "bond5s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870937
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:33",
+  "accessPort": "bond5s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870938
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:34",
+  "accessPort": "bond5s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870939
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:35",
+  "accessPort": "bond5s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 2,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870940
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:fa",
+  "accessPort": "bond25s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870917
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:fb",
+  "accessPort": "bond25s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870918
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:fc",
+  "accessPort": "bond25s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870919
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:00:fd",
+  "accessPort": "bond25s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870920
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:01:04",
+  "accessPort": "bond26s0",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870921
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:01:05",
+  "accessPort": "bond26s1",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870922
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:01:06",
+  "accessPort": "bond26s2",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870923
+ },
+ {
+  "esi": "03:44:38:39:ff:00:aa:00:01:07",
+  "accessPort": "bond26s3",
+  "flags": [
+   "local",
+   "df",
+   "bypass",
+   "readyForBgp",
+   "bridgePort",
+   "operUp"
+  ],
+  "vniCount": 3,
+  "macCount": 0,
+  "dfPreference": 32767,
+  "nexthopGroup": 536870924
+ }
+]
+=== su-01-node-01 cat /proc/net/bonding/bond0 ===
+Ethernet Channel Bonding Driver: v5.15.0-164-generic
+
+Bonding Mode: fault-tolerance (active-backup)
+Primary Slave: eth1 (primary_reselect always)
+Currently Active Slave: eth1
+MII Status: up
+MII Polling Interval (ms): 100
+Up Delay (ms): 0
+Down Delay (ms): 0
+Peer Notification Delay (ms): 0
+
+Slave Interface: eth2
+MII Status: up
+Speed: Unknown
+Duplex: Unknown
+Link Failure Count: 0
+Permanent HW addr: 48:b0:2d:23:5d:c2
+Slave queue ID: 0
+
+Slave Interface: eth1
+MII Status: up
+Speed: Unknown
+Duplex: Unknown
+Link Failure Count: 0
+Permanent HW addr: 48:b0:2d:d7:da:39
+Slave queue ID: 0
+=== su-01-node-01 lldpctl ===
+-------------------------------------------------------------------------------
+LLDP neighbors:
+-------------------------------------------------------------------------------
+Interface:    eth0, via: LLDP, RID: 3, Time: 0 day, 00:04:07
+  Chassis:     
+    ChassisID:    mac 48:b0:2d:ee:61:ba
+    SysName:      oob-switch-01
+    SysDescr:     Cumulus Linux version 5.19.0 running on QEMU Standard PC (i440FX + PIIX, 1996)
+    MgmtIP:       172.16.176.101
+    MgmtIface:    1
+    MgmtIP:       fe80::4ab0:2dff:feee:61ba
+    MgmtIface:    2
+    Capability:   Bridge, on
+    Capability:   Router, on
+  Port:        
+    PortID:       ifname swp3
+    PortDescr:    swp3
+    TTL:          120
+    MFS:          9216
+    PMD autoneg:  supported: no, enabled: no
+      MAU oper type: 1000BaseTFD - Four-pair Category 5 UTP, full duplex mode
+  LLDP-MED:    
+    Device Type:  Network Connectivity Device
+    Capability:   Capabilities, yes
+    Capability:   Policy, yes
+    Capability:   Location, yes
+    Capability:   MDI/PSE, yes
+    Capability:   MDI/PD, yes
+    Capability:   Inventory, yes
+-------------------------------------------------------------------------------
+Interface:    eth1, via: LLDP, RID: 1, Time: 0 day, 00:02:18
+  Chassis:     
+    ChassisID:    mac 48:b0:2d:5d:11:cd
+    SysName:      core-01
+    SysDescr:     Cumulus Linux version 5.19.0 running on QEMU Standard PC (i440FX + PIIX, 1996)
+    MgmtIP:       172.16.176.11
+    MgmtIface:    1
+    MgmtIP:       fe80::4ab0:2dff:fe5d:11cd
+    MgmtIface:    2
+    Capability:   Bridge, on
+    Capability:   Router, on
+  Port:        
+    PortID:       ifname swp1s0
+    PortDescr:    swp1s0
+    TTL:          120
+    MFS:          9216
+    Port is aggregated. PortAggregID: 142
+  LLDP-MED:    
+    Device Type:  Network Connectivity Device
+    Capability:   Capabilities, yes
+    Capability:   Policy, yes
+    Capability:   Location, yes
+    Capability:   MDI/PSE, yes
+    Capability:   MDI/PD, yes
+    Capability:   Inventory, yes
+-------------------------------------------------------------------------------
+Interface:    eth2, via: LLDP, RID: 2, Time: 0 day, 00:02:12
+  Chassis:     
+    ChassisID:    mac 48:b0:2d:c0:27:03
+    SysName:      core-02
+    SysDescr:     Cumulus Linux version 5.19.0 running on QEMU Standard PC (i440FX + PIIX, 1996)
+    MgmtIP:       172.16.176.12
+    MgmtIface:    1
+    MgmtIP:       fe80::4ab0:2dff:fec0:2703
+    MgmtIface:    2
+    Capability:   Bridge, on
+    Capability:   Router, on
+  Port:        
+    PortID:       ifname swp1s0
+    PortDescr:    swp1s0
+    TTL:          120
+    MFS:          9216
+    Port is aggregated. PortAggregID: 132
+  LLDP-MED:    
+    Device Type:  Network Connectivity Device
+    Capability:   Capabilities, yes
+    Capability:   Policy, yes
+    Capability:   Location, yes
+    Capability:   MDI/PSE, yes
+    Capability:   MDI/PD, yes
+    Capability:   Inventory, yes
+-------------------------------------------------------------------------------
+Interface:    eth3, via: LLDP, RID: 1, Time: 0 day, 00:04:17
+  Chassis:     
+    ChassisID:    mac 48:b0:2d:5d:11:cd
+    SysName:      core-01
+    SysDescr:     Cumulus Linux version 5.19.0 running on QEMU Standard PC (i440FX + PIIX, 1996)
+    MgmtIP:       172.16.176.11
+    MgmtIface:    1
+    MgmtIP:       fe80::4ab0:2dff:fe5d:11cd
+    MgmtIface:    2
+    Capability:   Bridge, on
+    Capability:   Router, on
+  Port:        
+    PortID:       ifname swp9s0
+    PortDescr:    swp9s0
+    TTL:          120
+    MFS:          9216
+  LLDP-MED:    
+    Device Type:  Network Connectivity Device
+    Capability:   Capabilities, yes
+    Capability:   Policy, yes
+    Capability:   Location, yes
+    Capability:   MDI/PSE, yes
+    Capability:   MDI/PD, yes
+    Capability:   Inventory, yes
+-------------------------------------------------------------------------------
+Interface:    eth4, via: LLDP, RID: 2, Time: 0 day, 00:04:12
+  Chassis:     
+    ChassisID:    mac 48:b0:2d:c0:27:03
+    SysName:      core-02
+    SysDescr:     Cumulus Linux version 5.19.0 running on QEMU Standard PC (i440FX + PIIX, 1996)
+    MgmtIP:       172.16.176.12
+    MgmtIface:    1
+    MgmtIP:       fe80::4ab0:2dff:fec0:2703
+    MgmtIface:    2
+    Capability:   Bridge, on
+    Capability:   Router, on
+  Port:        
+    PortID:       ifname swp9s0
+    PortDescr:    swp9s0
+    TTL:          120
+    MFS:          9216
+  LLDP-MED:    
+    Device Type:  Network Connectivity Device
+    Capability:   Capabilities, yes
+    Capability:   Policy, yes
+    Capability:   Location, yes
+    Capability:   MDI/PSE, yes
+    Capability:   MDI/PD, yes
+    Capability:   Inventory, yes
+-------------------------------------------------------------------------------

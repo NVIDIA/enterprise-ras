@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 REGISTRY = Path(__file__).resolve().parent / "valid_archs.yml"
-_ARCH_RE = re.compile(r"^\d+-\d+-\d+-\d+(?:-SP)?$")
+_ARCH_RE = re.compile(r"^\d+-\d+-\d+-(?:\d+(?:-SP)?|NA)$")  # B = NA: ERA-00017 Table 2, ADR-0150
 
 
 def load_valid_archs(path: Path = REGISTRY) -> tuple[str, ...]:

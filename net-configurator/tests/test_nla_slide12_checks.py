@@ -27,6 +27,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import intake_to_legacy  # noqa: E402  (needs the sys.path insert above)
 import validate_excel as _ve  # noqa: E402
+import isolated_tree  # noqa: E402
 # Arch models are internal-only (data-models/, ADR-0027) and absent from the
 # public tree, which deselects these tests (internal_only, tests/conftest.py).
 needs_arch_models = pytest.mark.internal_only("data-models/models")
@@ -291,7 +292,7 @@ def test_missing_sheets_do_not_crash():
 # --- no regression on the shipped defaults --------------------------------------------
 
 REPO = Path(__file__).resolve().parent.parent
-DEFAULTS = sorted(REPO.glob("input/*/default/*.xlsx"))
+DEFAULTS = isolated_tree.published_workbooks(sites=("default",))
 
 
 @pytest.mark.parametrize("path", DEFAULTS, ids=lambda p: p.parent.parent.name)
@@ -323,9 +324,12 @@ def test_ew_fabric_resolves_on_every_arch(path):
     name claims.
     """
     arch = path.parent.parent.name
-    expected = int(arch.split("-")[3])
     wb = intake_to_legacy.load_workbook(path, data_only=True)
     down, _up, unsized = _ve._ew_leaf_bandwidth(wb)
+    if arch.endswith("-NA"):  # ERA-00017 `NA`: no E/W fabric by definition (ADR-0150)
+        assert not down, f"{arch}: an NA arch resolved an E/W fabric: {down}"
+        return
+    expected = int(arch.split("-")[3])
     assert down, f"{arch}: no E/W fabric resolved — the check is disarmed here"
     assert not unsized, f"{arch}: an E/W profile has an unreadable Speed cell"
 

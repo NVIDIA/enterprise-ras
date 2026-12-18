@@ -34,6 +34,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
 import intake_style  # noqa: E402
+from intake_layout import host_row_groups  # noqa: E402
 from intake_reader import column_map, header_row  # noqa: E402
 
 COMPLETE_SUFFIX = "-complete.xlsx"
@@ -219,29 +220,53 @@ def _host_interface_rows(ws, devices, eth_map):
     if not key_col:
         return []
 
-    authored, order = {}, []
+    groups = host_row_groups(ws)
+    # A physical host's NICOSName can differ from the topology's ethN.
+    eth_by_port = {(host, label.strip().lower()): eth
+                   for (host, eth), (label, _) in eth_map.items() if label}
+    authored = {}
+    management_macs = {}
+    data_macs = {}
     for r in range(header_row(ws) + 1, ws.max_row + 1):
-        name = ws.cell(r, key_col).value
+        name = str(ws.cell(r, key_col).value or "").strip()
         if not name:
             continue
-        name = str(name).strip()
-        if name not in authored:
-            order.append(name)
-            authored[name] = {h: ws.cell(r, c).value for h, c in cols.items()}
+        values = {h: ws.cell(r, c).value for h, c in cols.items()}
+        authored.setdefault(name, values)
+        mac = values.get("mac address")
+        if r == groups[name]["mgmt"]:
+            # Intake reads host-level columns such as Enabled and Function
+            # from the management row, not the host's first row.
+            authored[name] = values
+            management_macs[name] = mac
+        elif mac:
+            # Bond members share a logical name. Match the port even when its
+            # IP is blank and it is absent from the group's declared IPs.
+            nic = str(values.get("nicosname") or "").strip().lower()
+            logical = str(values.get("logical interface") or "").strip().lower()
+            physical = str(values.get("physical interface") or "").strip().lower()
+            eth = eth_by_port.get((name, physical)) or nic
+            if not eth:
+                eth = logical if logical.startswith("eth") else physical
+            if eth:
+                data_macs[name, eth] = mac
 
     rows = []
-    for name in order:
-        base = authored[name]
+    for name, base in authored.items():
 
         def row(eth, logical, ip):
             label, profile = eth_map.get((name, eth), (None, None))
+            if eth in (None, "eth0"):
+                mac = management_macs.get(name)
+            else:
+                mac = data_macs.get((name, eth))
             return [
                 name,
                 label,                          # Physical Interface (Wire Map)
                 logical,                        # Logical Interface
                 ip,
                 eth,                            # NICOSName (OS name)
-                base.get("mac address"),
+                mac,
                 profile or base.get("profile"),
                 base.get("function"), base.get("type"), base.get("prefix"),
                 base.get("gateway"), base.get("ztp"), base.get("enabled"),

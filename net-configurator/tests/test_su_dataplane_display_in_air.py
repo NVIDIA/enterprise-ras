@@ -20,6 +20,7 @@ NC = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(NC / "scripts"))
 
 import validate_excel as ve  # noqa: E402
+import isolated_tree  # noqa: E402
 
 HEADER = ["Display in Air", "System Name (A)", "Port (A)", "Port Side (A)",
           "Cable Split (A)", "System Name (B)", "Port (B)", "Port Side (B)",
@@ -189,7 +190,7 @@ def _flip_su01_to_no(path):
 
 @pytest.mark.skipif(not SAMPLE.exists(), reason="sample workbook not present")
 def test_shipped_workbooks_do_not_trigger_the_warning():
-    for xlsx in sorted((NC / "input").glob("*/default/*.xlsx")):
+    for xlsx in isolated_tree.published_workbooks(sites=("default",)):
         res = ve.validate_excel(xlsx)
         assert not [w for w in res.warnings if "Display in Air = No" in w], xlsx.name
 

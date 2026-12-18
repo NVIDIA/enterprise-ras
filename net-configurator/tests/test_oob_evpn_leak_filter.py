@@ -36,7 +36,7 @@ from pathlib import Path
 import pytest
 
 NC = Path(__file__).resolve().parent.parent
-_SHIPPED = ("default", "largescale")
+_SHIPPED = ("default", "largescale", "l2-storage")
 _NS_ROLES = ("core", "csl", "cl")
 
 _ATTACH = ("nv set vrf default router bgp peer-group overlay "

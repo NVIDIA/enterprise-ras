@@ -8,7 +8,6 @@ the auto-assigned Air IP.
 Runs the parser against a throwaway copy of the tool tree (never the live repo),
 mirroring test_asn_override_e2e.py.
 """
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,14 +17,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
+import isolated_tree  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent  # net-configurator/
 ARCH = "2-4-3-200"
 
-_COPY_IGNORE = shutil.ignore_patterns(
-    "output", "archive", ".git", ".venv*", "__pycache__", "*.pyc",
-    ".pytest_cache", ".era-secrets", "legacy",
-)
 
 
 def _run_parser(dst):
@@ -59,8 +55,8 @@ def test_deploy_in_air_no_uses_real_switch_ip(tmp_path):
     src = NC / "input" / ARCH / "default" / f"{ARCH}.xlsx"
     if not src.exists():
         pytest.skip(f"no committed default workbook for {ARCH}")
-    dst = tmp_path / "nc"
-    shutil.copytree(NC, dst, ignore=_COPY_IGNORE)
+    dst = isolated_tree.context_tree(tmp_path)
+    isolated_tree.seed_site(dst, ARCH)
     ips = _set_deploy_no_with_switch_ips(dst / "input" / ARCH / "default" / f"{ARCH}.xlsx")
     assert ips, "expected some switch rows to renumber"
 
@@ -81,8 +77,8 @@ def test_deploy_in_air_yes_keeps_air_ip(tmp_path):
     src = NC / "input" / ARCH / "default" / f"{ARCH}.xlsx"
     if not src.exists():
         pytest.skip(f"no committed default workbook for {ARCH}")
-    dst = tmp_path / "nc"
-    shutil.copytree(NC, dst, ignore=_COPY_IGNORE)
+    dst = isolated_tree.context_tree(tmp_path)
+    isolated_tree.seed_site(dst, ARCH)
 
     hv_dir = _run_parser(dst)
     text = (hv_dir / "oob-switch-01.yml").read_text()

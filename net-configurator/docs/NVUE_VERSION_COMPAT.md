@@ -3,12 +3,112 @@
 
 # NVUE Version Compatibility
 
-## Current Target: Cumulus Linux 5.18.3
+## Current Target: Cumulus Linux 5.19.0
 
 Templates in this release target **Cumulus Linux 5.15 and later**. The shipped
-workbooks pin **5.18.3** for every switch function (core, oob, csl, gsl).
-5.18.3 is a bug-fix release on the same NVUE command set as 5.18.0, so the
-generated configs are identical apart from the version pin and Air image.
+workbooks pin **5.19.0** (Air image `cumulus-vx-5.19.0`) for every switch
+function (core, oob, csl, gsl). On Air that image reports the version string
+5.19.0.0089; ERA tracks it as 5.19.0. ERA adopts one 5.19 feature:
+
+**Skip re-export of VRF-leaked EVPN routes.** On a switch whose role targets
+5.19 or later, every VRF that imports routes from another VRF and exports to
+EVPN (EXIT, INBAND and OOB on core, CSL and CL) gets
+`nv set vrf <V> router bgp address-family ipv4-unicast route-export to-evpn skip-evpn-imported enabled`.
+The switch then no longer re-advertises, as its own type-5 routes, leaked routes
+whose source it learned from EVPN. Leaked routes from any other source, such as
+connected routes or the default route from its own edge peers, are still
+advertised. The command does not exist on 5.18, so it is not rendered
+for a role that targets an earlier version. L3 VXLAN device mode is off by
+default and not emitted.
+
+The workbook's Cumulus version decides whether the line is generated; nothing
+checks the image a switch is running. Re-applying an older config does not
+remove the setting. To roll it back on a 5.19 switch:
+
+1. **Take exclusive NVUE configuration ownership of the switch.** Pause
+   configuration automation and keep every other operator and job from
+   changing the NVUE configuration from the first `nv config diff` in step 2
+   through `nv config apply` and any required `nv config save` in step 5.
+   A change staged in between would be committed with the rollback.
+2. **Start only with no unrelated pending changes.** `nv config apply` commits
+   everything pending, so `nv config diff` must show nothing before you begin.
+   If it shows any change, it belongs to someone else: stop and coordinate with
+   its owner.
+3. **Stage the rollback** in each affected VRF (EXIT, INBAND and OOB where they
+   render it); OOB is the example here:
+
+   ```bash
+   nv unset vrf OOB router bgp address-family ipv4-unicast route-export to-evpn skip-evpn-imported
+   ```
+4. **Inspect the diff.** `nv config diff` must contain only the
+   `skip-evpn-imported` removals you staged.
+5. **Apply** only then:
+
+   ```bash
+   nv config apply
+   nv config save     # only if auto-save is off
+   ```
+
+Restoring an earlier NVUE revision also works, but it reverts every other change
+made since.
+
+**Air checks for skip-evpn-imported (5.19.0).** Three cells passed the
+integrated checks: `2-4-3-200` with DHCP ZTP, `2-8-9-800`, and `2-8-9-400-SP`
+largescale (197 nodes). On one core, CSL or CL switch per cell, turning the
+setting off added exactly the EVPN-learned leaked prefixes to its type-5 routes,
+and turning it back on withdrew them; connected, edge and native prefixes stayed
+advertised. In the largescale cell, a receiving CL switch accepted 173 of the 178
+re-advertised prefixes: BGP loop prevention rejected the other 5, which another
+CL switch received. Two more cells (`2-4-3-200` core, `2-4-5-800` CSL) took all
+five edge uplinks of one switch down. Observed while the uplinks were down: OOB
+and INBAND default routes stayed installed, and probes through the peer
+succeeded. The CSL cell observed 2 of its 4 OOB switches (`oob-switch-01/02`). Reconvergence time
+after the uplinks came back was not measured. Physical switches, RDMA and
+storage I/O were not tested.
+
+**BFD offload.** The generated config keeps `nv set router bfd offload enabled`
+for physical switches; 5.19 maps it to `offload-mode kernel`. Cumulus VX has no
+BFD offload driver and rejects that line, so the configuration delivered to
+switches in NVIDIA Air (no-ZTP, ZTP and push-switch-configs) sets
+`nv set router bfd offload disabled` instead and BFD runs in software. Only
+that line changes; BFD state, profiles and timers are the same. `validate-config`
+expects `disabled` on an Air switch and `enabled` on a physical switch.
+
+**Default IPv6 control-plane ACL.** Cumulus Linux 5.19.0 adds a default IPv6
+control-plane ACL, `acl-ipv6-default-whitelist`. ERA does not generate it.
+`validate-config` recognises its lines on switches running 5.19.0 or later
+instead of reporting them as extra; any other ACL rule or binding is still
+reported.
+
+**5.19.0 Air validation status:**
+
+| Run | Result |
+|---|---|
+| No-ZTP, 2-8-9-800, a local authorized Air run (not a CI job) | PASS |
+| No-ZTP, 11 release cells in CI: 10 of the 12 architectures at default size (2-2-1-NA and 2-8-1-NA not run), plus 2-8-9-800 L2 storage | 11/11 PASS |
+| Deep DHCP ZTP, 2-4-3-200, first run | **FAIL.** The EVPN multihoming failover check did not run: both core switches reported themselves designated forwarder for the same Ethernet Segment. The check assumed one designated and one non-designated forwarder, which does not hold for Ethernet Segments that use LACP bypass. The check has since been fixed. |
+| Deep DHCP ZTP, 2-4-3-200, CI rerun with the fixed check | **FAIL.** ZTP stopped at 3 of 5 switches before the failover check ran: the two core switches fetched the ZTP script, their configuration and the switch password, then kept retrying ZTP. The cause is not known. |
+| Deep DHCP ZTP, 2-4-3-200, local reproduction of that rerun (a local authorized Air run) | **PASS.** ZTP reached 5 of 5 switches and all seven integrated checks passed on the second attempt. The cause of the CI failure is still not known. |
+| EVPN multihoming failover, active-backup bond on an LACP-bypass Ethernet Segment (a paired local authorized Air experiment) | **PASS (functional).** Both ends of the active link were taken down. The server switched from eth1 to eth2 in 1.1 s and returned to eth1 in 1.1 s. Baseline, standby-path and post-recovery pings each passed 10/10. A continuous probe measured a 0.811 s failover gap and one 3.669 s failback gap. |
+| Deep DHCP ZTP, 2-4-3-200, CI run with the fixed check | **PASS.** All 5 switches completed ZTP and validate-all passed on the first attempt. The failover check passed, with the designated forwarder reported not applicable for LACP bypass; validate-config, validate-servers and the ping matrix passed. Three supplementary checks that connect directly from the controller cannot reach an Air simulation; they fail in Air and do not gate the run. |
+
+The no-ZTP runs tested the 5.19.0 uprev before the LDAP anonymous-bind change
+was merged with it; those cells have not yet run on the combined code. The
+last deep ZTP run includes it.
+
+**DHCP ZTP on 5.19.0 in Air.** The last deep ZTP run passed. One earlier CI
+run stopped before every switch completed ZTP, for a reason that is not known;
+it did not reproduce. ZTP mode on 5.19.0 has run in Air on 2-4-3-200 only.
+
+**Failover timing.** Transition times and ping reply gaps are reported as
+measurements; their duration does not affect the verdict. In NVIDIA Air,
+taking down only the switch port does not drop the server's carrier, so the Air
+test takes down both ends of the active link. Failover timing on physical
+switches is not verified.
+
+The 5.19.0 release cells above are at default size; the targeted
+skip-evpn-imported checks above add one largescale cell. The newest complete
+Air campaign is the 5.18.3 one below.
 The October 7–9, 2026 end-to-end Air campaign passed **48 final runs on
 5.18.3**: all eight architectures, including `2-8-5-400`, at default and
 largescale, in NOZTP, DHCP ZTP and switches-only modes. The 32 full-server
@@ -142,6 +242,7 @@ These commands use the same syntax in both old and new versions:
 | Core switch | `roles/core/templates/core_nvue_cli.j2` | 5.15+ |
 | OOB switch | `roles/oob-switch/templates/oob_nvue_cli.j2` | 5.15+ |
 
-The generated NVUE configs were validated in Air on the shipped Cumulus Linux
-5.18.3. The templates use 5.15+ syntax; the 5.18.3 campaign does not validate
-every other release. Configs are not compatible with 5.14 and earlier.
+The last complete Air campaign for the generated NVUE configs ran on Cumulus
+Linux 5.18.3; the 5.19.0 status is in the table above. The templates use 5.15+
+syntax; a campaign on one release does not validate every other release.
+Configs are not compatible with 5.14 and earlier.

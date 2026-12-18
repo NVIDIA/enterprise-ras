@@ -15,11 +15,11 @@ Two shipped defaults were doing exactly this before this check existed:
   2-4-5-800   swp7,9-13  rendered 2x, config referenced s2,s3
               (ISL/Edge Uplink declared 2x4 while wiring s0..s3)
 
-The 2-4-5-800 case is the subtler one: swp7 is claimed by CPU/In-Band (4x) AND
-Edge Uplink (2x), and the coarser breakout wins. Checking each profile against
-its own declared breakout would miss it — every profile looks self-consistent
-in isolation. The check has to resolve the per-port winner first, in the same
-8x > 2x > 4x last-wins order that core_nvue_cli.j2 emits.
+The 2-4-5-800 case was the subtler one: swp7 was claimed by CPU/In-Band (4x)
+AND Edge Uplink (2x). Checking each profile against its own declared breakout
+misses that — every profile looks self-consistent in isolation. Such a port is
+now rejected outright as a breakout conflict rather than resolved to a winner
+(ERA-198, test_breakout_conflict_is_rejected.py).
 """
 import shutil
 import subprocess
@@ -31,6 +31,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
+import isolated_tree  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 VALIDATOR = REPO / "scripts" / "validate_excel.py"
@@ -40,9 +41,8 @@ ERR = "renders as"
 # `2-4-5-400` and silently never covered it — the same pinned-list bug that made
 # `generator_parity.py` skip that arch. A list you have to remember to edit is a list
 # that stops matching the tree.
-SHIPPED_SITES = ("default", "largescale")
-SHIPPED = sorted(p for site in SHIPPED_SITES for p in REPO.glob(f"input/*/{site}/*.xlsx")
-           if not str(p).endswith(".intake.xlsx"))
+SHIPPED_SITES = ("default", "largescale", "l2-storage")
+SHIPPED = isolated_tree.published_workbooks(sites=SHIPPED_SITES)
 
 
 def _label(p: Path) -> str:

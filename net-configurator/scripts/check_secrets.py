@@ -8,14 +8,19 @@ ERA policy (ADR-0078): a switch password must satisfy the Cumulus Linux
 *password security* rule set -- at least 8 characters, one lowercase, one
 uppercase, one digit, one special character, and not the username -- whether
 or not the target switch has ``nv set system security password-hardening``
-enabled (it is off by default on 5.18; this repo neither enables nor disables
-it). A value that fails it on a hardened switch is refused by ``nv set system
-aaa user cumulus password ...`` at ZTP time and by ``chpasswd`` afterwards, so
-the switch stays on the factory password and every later step
-(push-switch-configs, validate-*) cannot log in. Placeholders such as
+enabled (it is off by default on 5.18; every generated config enables it,
+ADR-0078 D7). On a hardened switch a value that fails it does not become the
+password. Measured on Cumulus VX 5.18.3: on the Air NOZTP path root
+``chpasswd`` refuses it (pam_pwquality); in ZTP on an already-provisioned
+switch provisioning stopped before ``nv config apply`` with nothing applied,
+but why staging failed was not captured, and a factory-fresh switch was not
+tested. Either way the switch keeps the password it had, so every later step
+(push-switch-configs, validate-*) logs in with the wrong one. Placeholders such as
 ``CHANGE_ME`` fail it too. ``--policy placeholder`` (env
-``SECRETS_PASSWORD_POLICY=placeholder``) relaxes the check to placeholder /
-empty / equals-username only for sites that knowingly run unhardened switches.
+``SECRETS_PASSWORD_POLICY=placeholder``) no longer relaxes the switch keys:
+every generated config enables hardening (ADR-0078 D7), so a switch password
+that passes only the placeholder rules is incompatible with the intended
+policy and is a finding that names the combination (ADR-0078 D7c).
 
 The documented ``Cumu1usLinux!`` default is allowed for switch passwords;
 status-page checks keep a separate denylist.
@@ -121,7 +126,7 @@ SWITCH_USER = "cumulus"
 # verification"). A model pinned to a newer release fails
 # data-models/tests/test_password_policy_verified_release.py until the rules
 # below are re-checked against that release's docs and this is moved up.
-POLICY_VERIFIED_RELEASE = "5.18.3"
+POLICY_VERIFIED_RELEASE = "5.19.0"
 MIN_LEN = 8
 # Documented special set: ` ~ ! @ # $ % ^ & * ( ) - _ + = | [ { } ] ; : ' , < . > / ? and white space
 _SPECIAL_RE = re.compile(r"[`~!@#$%^&*()\-_+=|\[\]{};:',<.>/?\s]")
@@ -172,6 +177,29 @@ def password_problems(value, username=SWITCH_USER, policy="hardening"):
     if not _SPECIAL_RE.search(value):
         problems.append("has no special character")
     return problems
+
+
+INCOMPATIBLE_POLICY_PROBLEM = (
+    "passes SECRETS_PASSWORD_POLICY=placeholder but fails the Cumulus "
+    "password-security rules ({rules}) that every generated config enables "
+    "(ADR-0078 D7) — placeholder cannot relax switch passwords (ADR-0078 D7c)")
+
+
+def switch_password_problems(value, username=SWITCH_USER, policy="hardening"):
+    """Rules a Cumulus-facing password fails under ``policy``, as the gate applies them.
+
+    Same as ``password_problems`` except under ``policy="placeholder"``: a value
+    that passes the placeholder rules but fails the hardening rules is reported
+    with ``INCOMPATIBLE_POLICY_PROBLEM`` (ADR-0078 D7c): it is incompatible with
+    the hardening the generated configs enable.
+    """
+    problems = password_problems(value, username=username, policy=policy)
+    if policy != "placeholder" or problems:
+        return problems
+    hardening = password_problems(value, username=username, policy="hardening")
+    if hardening:
+        return [INCOMPATIBLE_POLICY_PROBLEM.format(rules="; ".join(hardening))]
+    return []
 
 
 def resolve_value(secrets, key):
@@ -236,7 +264,7 @@ def classify_switch_passwords(secrets, policy="hardening", waived=None):
             else:
                 unchecked.append(f"{key} {reason}")
             continue
-        problems = password_problems(value, username=username, policy=policy)
+        problems = switch_password_problems(value, username=username, policy=policy)
         if waived is not None and problems == [PLACEHOLDER_PROBLEM]:
             waived.append(key)
         elif problems:
@@ -437,7 +465,8 @@ def main(argv=None):
     parser.add_argument("--policy", choices=POLICIES,
                         default=os.environ.get(POLICY_ENV, "hardening"),
                         help="hardening (default, ERA policy = Cumulus password-security rules) "
-                             f"or placeholder (only reject CHANGE_ME/empty/username); env {POLICY_ENV}")
+                             "or placeholder (no longer relaxes switch passwords: the generated "
+                             f"configs enable hardening, ADR-0078 D7c); env {POLICY_ENV}")
 
     parser.add_argument("--status-page-enabled", action="store_true",
                         help="also gate status_page_password (automatic with --arch "
@@ -474,12 +503,13 @@ def main(argv=None):
     print(f"❌ Switch password(s) in {path} fail the ERA switch-password policy ({args.policy}):")
     for f in findings:
         print(f"   - {f}")
-    if args.policy == "hardening":
-        print("   Policy (ADR-0078) = Cumulus password-security rules: >= 8 characters with")
-        print("   lowercase, uppercase, a digit and a special character, and not the switch")
-        print("   username. A hardened switch refuses such a password at ZTP time and every")
-        print(f"   later login uses the wrong one. {POLICY_ENV}=placeholder relaxes to")
-        print("   placeholder/empty/username only (unhardened switches).")
+    print("   Policy (ADR-0078) = Cumulus password-security rules: >= 8 characters with")
+    print("   lowercase, uppercase, a digit and a special character, and not the switch")
+    print("   username. Every generated config enables password hardening; a password")
+    print("   outside these rules is incompatible with it.")
+    if args.policy == "placeholder":
+        print(f"   {POLICY_ENV}=placeholder cannot relax switch passwords: no generated")
+        print("   config is unhardened (ADR-0078 D7c). Set a password that passes the rules.")
     if any(PLACEHOLDER_PROBLEM in f for f in findings if not f.startswith(STATUS_PAGE_PASSWORD_KEY)):
         print(f"   Development/Air sandbox only: {DEV_OPT_IN_ENV}=1 accepts the shipped")
         print("   placeholders with a warning (ADR-0091). Never use it for real hardware.")

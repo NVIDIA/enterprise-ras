@@ -33,7 +33,7 @@ from typing import Dict, List, Set, Tuple
 
 import yaml
 
-from utils import (generate_mac, classify_node, is_switch, is_valid_hostname,
+from utils import (SWP_HOST_PORT_RE, generate_mac, classify_node, is_switch, is_valid_hostname,
                    is_bside_sentinel, parse_swp_port, normalize_oob_uplink_mode)
 from excel_parser import (build_wiremap_column_map, _wm_cell_ws,
                           parse_nodes, build_nodes_function_map,
@@ -1386,8 +1386,13 @@ class TopologyGenerator:
             if not r.switch_port:
                 continue
 
-            # Right-side interface comes directly from the wiremap
+            # Right-side interface comes from the wiremap; a host NIC label on
+            # the right gets the same sequential ethN as on the left.
             other_port = r.switch_port
+            if (not is_switch(r.switch_role)
+                    and not re.search(r"eth(\d+)", other_port)
+                    and not SWP_HOST_PORT_RE.match(other_port)):
+                other_port = self._next_eth(r.switch_name)
 
             # Check for duplicate endpoints — Air only allows one link per port
             left_ep = (r.system_name, system_port)

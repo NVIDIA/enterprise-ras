@@ -48,10 +48,10 @@ server {
     location /configs/ {
         auth_basic off;
         alias /var/www/ztp/configs/;
-        # Directory listing disabled: generated configs embed switch and LDAP
-        # bind secrets — don't let the OOB network browse them.
+        # Directory listing disabled: this directory serves switch-password
+        # (the switch password, ERA-219) — don't let the OOB network browse it.
         autoindex off;
-        # OOB-subnet allow-list (see /scripts/ above) — configs carry secrets.
+        # OOB-subnet allow-list (see /scripts/ above) — switch-password is a secret.
         allow 127.0.0.1;
 {% for net in ztp_allow_subnets | default(['192.168.200.0/24', '192.168.210.0/24']) %}
         allow {{ net }};

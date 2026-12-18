@@ -8,6 +8,8 @@
 # connection instead of ~8. Byte-compatible with the serial collector.
 #
 # Args:  $1 IP   $2 NAME   $3 SRC_IP   $4 EXPECTED_GW   $5 ROLE   $6 OOB_GW
+#        $7 MODE  full (default) | lldp: only the RESULT line and the lldp
+#                 section, no pings (`make validate-lldp`, ADR-0152)
 # Env:   SSHPASS = ssh password (never an argument: argv is world-readable in ps)
 
 IP="$1"; NAME="$2"; SRC_IP="$3"; EXPECTED_GW="$4"; ROLE="${5:-unknown}"
@@ -16,14 +18,30 @@ IP="$1"; NAME="$2"; SRC_IP="$3"; EXPECTED_GW="$4"; ROLE="${5:-unknown}"
 # is not 192.168.200.0/24 reported "OOB (eth0): FAIL" while being perfectly
 # reachable — the probe was asking about an address that does not exist there.
 OOB_GW="${6:-192.168.200.1}"
+MODE="${7:-full}"
 : "${SSHPASS:?SSHPASS must be set in the environment}"
 export SSHPASS
 OPTS="-o StrictHostKeyChecking=no -o ConnectTimeout=10 -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 
 # One session: stream the collection (quoted heredoc runs verbatim on the
 # server; NAME/SRC_IP/EXPECTED_GW/ROLE/HOST arrive as $1..$5).
-OUT=$(timeout 90 sshpass -e ssh $OPTS "ubuntu@${IP}" "bash -s -- '${NAME}' '${SRC_IP}' '${EXPECTED_GW}' '${ROLE}' '${IP}' '${OOB_GW}'" <<'REMOTE'
-NAME="$1"; SRC_IP="$2"; EXPECTED_GW="$3"; ROLE="$4"; HOST="$5"; OOB_GW="${6:-192.168.200.1}"
+OUT=$(timeout 90 sshpass -e ssh $OPTS "ubuntu@${IP}" "bash -s -- '${NAME}' '${SRC_IP}' '${EXPECTED_GW}' '${ROLE}' '${IP}' '${OOB_GW}' '${MODE}'" <<'REMOTE'
+NAME="$1"; SRC_IP="$2"; EXPECTED_GW="$3"; ROLE="$4"; HOST="$5"; OOB_GW="${6:-192.168.200.1}"; MODE="${7:-full}"
+
+# lldpd's socket is normally root/_lldpd only, so try sudo first.
+lldp_dump() {
+  if command -v lldpctl >/dev/null 2>&1; then
+    sudo -n lldpctl 2>/dev/null || lldpctl 2>/dev/null || echo "(lldpctl failed)"
+  else
+    echo "(lldpctl not installed)"
+  fi
+}
+
+if [ "$MODE" = "lldp" ]; then
+  echo "RESULT|$NAME|OK|$HOST|$(hostname 2>/dev/null)|||||$(systemctl is-active lldpd 2>/dev/null)||||$ROLE|"
+  echo "---RAW:lldp---"; lldp_dump
+  exit 0
+fi
 
 HOSTNAME=$(hostname 2>/dev/null)
 ETH0_IP=$(ip -4 addr show eth0 2>/dev/null | grep -oP 'inet \K[0-9./]+')
@@ -65,7 +83,7 @@ echo "---RAW:ip_brief---"; ip -br a 2>/dev/null
 echo "---RAW:ip_full---"; ip -4 a 2>/dev/null
 echo "---RAW:routes---"; ip route show table all 2>/dev/null
 echo "---RAW:bond---"; for f in /proc/net/bonding/*; do [ -e "$f" ] && echo "=== $f ===" && cat "$f" 2>/dev/null; done
-echo "---RAW:lldp---"; command -v lldpctl >/dev/null 2>&1 && lldpctl 2>/dev/null || echo "(lldpctl not installed)"
+echo "---RAW:lldp---"; lldp_dump
 echo "---RAW:ping_gw---"; echo "${PING_RESULT:-(not run - no source IP or no gateway)}"
 echo "---RAW:ping_oob---"; echo "${OOB_RESULT:-(not run - no eth0 IP)}"
 echo "---RAW:ping_inet---"; echo "${INET_RESULT:-(not run - OOB ping did not pass)}"

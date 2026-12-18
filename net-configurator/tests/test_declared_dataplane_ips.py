@@ -18,7 +18,6 @@ value -- not a re-allocated one -- lands in the generated inventory.
 """
 import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -37,6 +36,7 @@ from excel_parser import (  # noqa: E402
     build_devices,
 )
 from intake_layout import host_row_groups  # noqa: E402
+import isolated_tree  # noqa: E402
 
 NC_ROOT = Path(__file__).parent.parent
 ARCH = "2-4-3-200"
@@ -402,16 +402,11 @@ def complete_workbook(tmp_path_factory):
     if not DEFAULT_XLSX.exists():
         pytest.skip(f"{DEFAULT_XLSX} missing")
     out = tmp_path_factory.mktemp('complete') / f'{ARCH}-complete.xlsx'
-    site = f'gl44emit-{os.getpid()}'
-    in_dir = NC_ROOT / 'input' / ARCH / site
-    in_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy(DEFAULT_XLSX, in_dir / f'{ARCH}.xlsx')
-    try:
-        r = _run(['scripts/emit_complete_workbook.py', '--source', str(DEFAULT_XLSX),
-                  '--arch', ARCH, '--site', site, '--out', str(out)])
-    finally:
-        shutil.rmtree(in_dir, ignore_errors=True)
-        shutil.rmtree(NC_ROOT / 'output' / ARCH / site, ignore_errors=True)
+    site = 'gl44emit'
+    root = isolated_tree.parser_tree(tmp_path_factory.mktemp('complete-tree'))
+    src = isolated_tree.seed_site(root, ARCH, site)
+    r = _run(['scripts/emit_complete_workbook.py', '--source', str(src),
+              '--arch', ARCH, '--site', site, '--out', str(out)], cwd=root)
     assert r.returncode == 0, r.stdout + r.stderr
     return out
 
@@ -452,15 +447,13 @@ def _first_rows(path):
 
 class TestCompletedWorkbookRoundTrip:
     def _site(self, tmp_path, name):
-        site = f'gl44test-{name}-{os.getpid()}'
-        in_dir = NC_ROOT / 'input' / ARCH / site
-        out_dir = NC_ROOT / 'output' / ARCH / site
-        for d in (in_dir, out_dir):
-            shutil.rmtree(d, ignore_errors=True)
+        """A scratch site in a private tree; the parser must run with cwd=self.root."""
+        self.root = isolated_tree.parser_tree(tmp_path, with_data_models=True)
+        site = f'gl44test-{name}'
+        in_dir = self.root / 'input' / ARCH / site
+        out_dir = self.root / 'output' / ARCH / site
         in_dir.mkdir(parents=True)
         yield site, in_dir, out_dir
-        for d in (in_dir, out_dir):
-            shutil.rmtree(d, ignore_errors=True)
 
     def test_completed_workbook_validates_clean(self, complete_workbook):
         r = _run(['scripts/validate_excel.py', str(complete_workbook)])
@@ -484,7 +477,7 @@ class TestCompletedWorkbookRoundTrip:
             ws.cell(gpu, hdr['ip']).value = new_gpu
             wb.save(in_dir / f'{ARCH}.xlsx')
 
-            r = _run(['scripts/excel_parser.py', '--arch', ARCH, '--site', site])
+            r = _run(['scripts/excel_parser.py', '--arch', ARCH, '--site', site], cwd=self.root)
             assert r.returncode == 0, r.stdout + r.stderr
             assert 'Declared data-plane IPs:' in r.stdout
             text = '\n'.join(p.read_text() for p in (out_dir / 'inventory').rglob('*.yml'))
@@ -502,7 +495,8 @@ class TestCompletedWorkbookRoundTrip:
             ws.cell(gpu, hdr['ip']).value = '192.168.0.20/24'
             xlsx = in_dir / f'{ARCH}.xlsx'
             wb.save(xlsx)
-            r = _run(['scripts/excel_parser.py', '--arch', ARCH, '--site', site, '--skip-validate'])
+            r = _run(['scripts/excel_parser.py', '--arch', ARCH, '--site', site, '--skip-validate'],
+                     cwd=self.root)
             assert r.returncode != 0
             assert 'GPU fabric range' in r.stderr
             assert not out_dir.exists()
@@ -554,7 +548,8 @@ class TestCompletedWorkbookRoundTrip:
             vout = v.stdout + v.stderr
             assert 'bond1 does not exist' in vout and 'support-01' in vout
 
-            r = _run(['scripts/excel_parser.py', '--arch', ARCH, '--site', site, '--skip-validate'])
+            r = _run(['scripts/excel_parser.py', '--arch', ARCH, '--site', site, '--skip-validate'],
+                     cwd=self.root)
             assert r.returncode != 0
             assert 'bond1 does not exist' in r.stderr and 'row ' in r.stderr
             assert not out_dir.exists(), 'generation wrote output before failing'
@@ -583,7 +578,8 @@ class TestCompletedWorkbookRoundTrip:
             xlsx = in_dir / f'{ARCH}.xlsx'
             wb.save(xlsx)
 
-            r = _run(['scripts/excel_parser.py', '--arch', ARCH, '--site', site, '--skip-validate'])
+            r = _run(['scripts/excel_parser.py', '--arch', ARCH, '--site', site, '--skip-validate'],
+                     cwd=self.root)
             assert r.returncode != 0
             assert 'DeclaredIpError' in r.stderr or 'cannot be applied' in r.stderr
             assert victim_ip in r.stderr

@@ -59,7 +59,7 @@ def _expand(edge):
 # Only the two sites that ship as reference output. `output/` also collects
 # throwaway sites from local Air runs, which are not regenerated and would make
 # this test fail on someone else's leftovers rather than on a real defect.
-_SHIPPED_SITES = ("default", "largescale")
+_SHIPPED_SITES = ("default", "largescale", "l2-storage")
 
 
 def _group_hosts(hosts_file, group):

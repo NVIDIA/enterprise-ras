@@ -21,6 +21,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -106,12 +107,12 @@ def _load_yaml(path: Path) -> dict:
 
 
 def ansible_child_env(environ=None, project_root=None) -> dict:
-    """Environment for the ad-hoc ``ansible`` child (ERA-143).
+    """Environment for the ``ansible-playbook`` child (ERA-143).
 
     The inventory's ``group_vars/all/secrets.yml`` is vault-encrypted, and the
     ``make`` playbook targets go through ``scripts/ansible-playbook.sh``, which
     exports the saved ``.era-secrets/vault-pass`` as
-    ``ANSIBLE_VAULT_PASSWORD_FILE``. A bare ``ansible`` call has no such
+    ``ANSIBLE_VAULT_PASSWORD_FILE``. A direct ``ansible-playbook`` call has no such
     wrapper, so the same discovery is applied here unless the caller already
     provides a native vault source.
     """
@@ -124,25 +125,50 @@ def ansible_child_env(environ=None, project_root=None) -> dict:
     return env
 
 
+_NODE_PW_ENV = "ERA_EXT_STORAGE_NODE_PW"
+_NODE_SHELL_PLAYBOOK = Path(__file__).resolve().parent.parent / "playbooks" / "ext-storage-node-shell.yml"
+_NODE_RESULT = re.compile(r"ERA_NODE_RESULT rc=(\S+) out=([A-Za-z0-9+/=]*) err=([A-Za-z0-9+/=]*)")
+
+
 def _run_via_jump(inv_hosts: Path, node_pw: str, eth0_ip: str,
                   script: str) -> tuple[int, str]:
     """Run a root shell on an ext-storage node through the Air jump.
 
-    Uses `ansible jump -m shell` for the hop to the jump — the same proven
+    Uses ``playbooks/ext-storage-node-shell.yml`` on the jump — the same proven
     connection the validation playbooks use (Air resolves the jump's SSH
     service/key from the inventory) — then sshpass from the jump to the node's
     air-mgmt eth0. The remediation is base64-embedded so it survives both hops.
+
+    The node password is in no argv (ADR-0145): it travels in the
+    ``ansible-playbook`` child's environment, Ansible hands it to the jump-side
+    shell as the shell module's stdin, and that shell exports it as SSHPASS for
+    ``sshpass -e``. That task is ``no_log``, so the stdin is in no returned
+    invocation, verbose SSH output or jump journal; the playbook's next task
+    prints the node's stdout and stderr base64-wrapped, and this returns
+    them decoded.
     """
     script_b64 = base64.b64encode(script.encode()).decode()
     inner = (
+        "IFS= read -r SSHPASS; export SSHPASS; "
         f"echo {script_b64} | base64 -d | "
-        f"sshpass -p '{node_pw}' ssh {' '.join(_SSH_OPTS)} "
+        f"sshpass -e ssh {' '.join(_SSH_OPTS)} "
         f"ubuntu@{eth0_ip} 'sudo bash -s'"
     )
-    cmd = ["ansible", "jump", "-i", str(inv_hosts), "-m", "shell", "-a", inner]
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=600,
-                       env=ansible_child_env())
-    return p.returncode, (p.stdout + p.stderr)
+    cmd = ["ansible-playbook", "-i", str(inv_hosts), str(_NODE_SHELL_PLAYBOOK),
+           "-e", json.dumps({"era_node_cmd": inner})]
+    # ansible.cfg's YAML result format folds long strings; JSON keeps the
+    # ERA_NODE_RESULT line whole.
+    env = {**ansible_child_env(), _NODE_PW_ENV: node_pw,
+           "ANSIBLE_STDOUT_CALLBACK": "default",
+           "ANSIBLE_CALLBACK_RESULT_FORMAT": "json"}
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
+    found = _NODE_RESULT.findall(p.stdout)
+    if not found:
+        return p.returncode, (p.stdout + p.stderr)
+    node_rc, out_b64, err_b64 = found[-1]
+    out = "\n".join(base64.b64decode(b).decode(errors="replace")
+                    for b in (out_b64, err_b64))
+    return (int(node_rc) if node_rc.lstrip("-").isdigit() else p.returncode), out
 
 
 def main() -> int:

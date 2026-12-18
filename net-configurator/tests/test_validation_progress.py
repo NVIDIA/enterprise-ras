@@ -29,6 +29,7 @@ BANNER_PLAYBOOKS = [
     "playbooks/validate-config.yml",
     "playbooks/validate-servers.yml",
     "playbooks/validate-ping-matrix.yml",
+    "playbooks/validate-evpn-mh-failover.yml",
 ]
 
 

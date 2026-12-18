@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
 # NVUE CLI Configuration for gl-plane1-09
-# Generated: 2026-09-18T13:11:58Z
+# Generated: 2026-10-21T11:39:56Z
 # Format: NVUE CLI commands (GSL - GPU Spine/Leaf, plane 1)
 #============================================================================
 # Bridge and VLAN
@@ -137,6 +137,9 @@ nv set system message pre-login '###############################################
 nv set system message post-login '####################################################################
 #       You are successfully logged in to: gl-plane1-09 - site: largescale / arch: 2-8-9-400-SP
 ####################################################################'
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
 nv set system ssh-server state enabled
 
 #============================================================================

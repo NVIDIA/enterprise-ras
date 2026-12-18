@@ -1,0 +1,281 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+# NVUE CLI Configuration for gsl-plane2-01
+# Generated: 2026-11-14T04:59:44Z
+# Format: NVUE CLI commands (GSL - GPU Spine/Leaf, plane 2)
+#============================================================================
+# Bridge and VLAN
+#============================================================================
+nv set bridge domain br_default type vlan-aware
+nv set bridge domain br_default vlan 920 vni 4920
+nv set bridge domain br_default vlan 921 vni 4921
+nv set bridge domain br_default vlan 922 vni 4922
+nv set bridge domain br_default vlan 923 vni 4923
+nv set bridge domain br_default vlan 924 vni 4924
+nv set bridge domain br_default vlan 925 vni 4925
+nv set bridge domain br_default vlan 926 vni 4926
+nv set bridge domain br_default vlan 927 vni 4927
+
+#============================================================================
+# EVPN
+#============================================================================
+nv set evpn state enabled
+nv set evpn route-advertise svi-ip enabled
+
+#============================================================================
+# Interfaces - eth0 (mgmt), loopback, breakout, GPU access ports, SVI
+#============================================================================
+nv set interface eth0 type eth
+nv set interface eth0 vrf mgmt
+
+nv set interface lo ipv4 address 10.2.1.1/32
+nv set interface lo type loopback
+
+# 2x breakout on GPU access ports + ISL ports
+nv set interface swp1,swp2,swp3,swp4,swp5,swp6,swp7,swp8,swp9,swp10,swp11,swp12,swp13,swp14,swp15,swp16,swp33,swp34,swp35,swp36,swp37,swp38,swp39,swp40,swp41,swp42,swp43,swp44,swp45,swp46,swp47,swp48 link breakout 2x
+
+nv set interface swp17,swp18,swp19,swp20,swp21,swp22,swp23,swp24,swp25,swp26,swp27,swp28,swp29,swp30,swp31,swp32,swp49,swp50,swp51,swp52,swp53,swp54,swp55,swp56,swp57,swp58,swp59,swp60,swp61,swp62,swp63,swp64,swp1s0,swp1s1,swp2s0,swp2s1,swp3s0,swp3s1,swp4s0,swp4s1,swp5s0,swp5s1,swp6s0,swp6s1,swp7s0,swp7s1,swp8s0,swp8s1,swp9s0,swp9s1,swp10s0,swp10s1,swp11s0,swp11s1,swp12s0,swp12s1,swp13s0,swp13s1,swp14s0,swp14s1,swp15s0,swp15s1,swp16s0,swp16s1,swp33s0,swp33s1,swp34s0,swp34s1,swp35s0,swp35s1,swp36s0,swp36s1,swp37s0,swp37s1,swp38s0,swp38s1,swp39s0,swp39s1,swp40s0,swp40s1,swp41s0,swp41s1,swp42s0,swp42s1,swp43s0,swp43s1,swp44s0,swp44s1,swp45s0,swp45s1,swp46s0,swp46s1,swp47s0,swp47s1,swp48s0,swp48s1 type swp
+
+# GPU access ports per (rail, plane) - gpu_vlan_mode = per_rail_per_plane
+nv set interface swp1s0,swp3s0,swp5s0,swp7s0,swp9s0,swp11s0,swp13s0,swp15s0 bridge domain br_default access 920
+# vlan920 SVI (rail rail0_plane1)
+nv set interface vlan920 ipv4 address 192.168.20.2/24
+nv set interface vlan920 vrf GPU
+nv set interface vlan920 ipv4 vrr address 192.168.20.1/24
+nv set interface vlan920 ipv4 vrr state enabled
+nv set interface vlan920 ipv4 vrr vrr-state up
+nv set interface vlan920 type svi
+nv set interface vlan920 vlan 920
+nv set interface swp1s1,swp3s1,swp5s1,swp7s1,swp9s1,swp11s1,swp13s1,swp15s1 bridge domain br_default access 922
+# vlan922 SVI (rail rail2_plane1)
+nv set interface vlan922 ipv4 address 192.168.22.2/24
+nv set interface vlan922 vrf GPU
+nv set interface vlan922 ipv4 vrr address 192.168.22.1/24
+nv set interface vlan922 ipv4 vrr state enabled
+nv set interface vlan922 ipv4 vrr vrr-state up
+nv set interface vlan922 type svi
+nv set interface vlan922 vlan 922
+nv set interface swp2s0,swp4s0,swp6s0,swp8s0,swp10s0,swp12s0,swp14s0,swp16s0 bridge domain br_default access 924
+# vlan924 SVI (rail rail4_plane1)
+nv set interface vlan924 ipv4 address 192.168.24.2/24
+nv set interface vlan924 vrf GPU
+nv set interface vlan924 ipv4 vrr address 192.168.24.1/24
+nv set interface vlan924 ipv4 vrr state enabled
+nv set interface vlan924 ipv4 vrr vrr-state up
+nv set interface vlan924 type svi
+nv set interface vlan924 vlan 924
+nv set interface swp2s1,swp4s1,swp6s1,swp8s1,swp10s1,swp12s1,swp14s1,swp16s1 bridge domain br_default access 926
+# vlan926 SVI (rail rail6_plane1)
+nv set interface vlan926 ipv4 address 192.168.26.2/24
+nv set interface vlan926 vrf GPU
+nv set interface vlan926 ipv4 vrr address 192.168.26.1/24
+nv set interface vlan926 ipv4 vrr state enabled
+nv set interface vlan926 ipv4 vrr vrr-state up
+nv set interface vlan926 type svi
+nv set interface vlan926 vlan 926
+
+#============================================================================
+# NVE / VxLAN
+#============================================================================
+nv set nve vxlan arp-nd-suppress enabled
+nv set nve vxlan decapsulation dscp action preserve
+nv set nve vxlan state enabled
+nv set nve vxlan encapsulation dscp action copy
+nv set nve vxlan source address 10.2.1.1
+
+#============================================================================
+# QoS - RoCE lossless for GPU traffic
+#============================================================================
+nv set qos roce state enabled
+nv set qos roce mode lossless
+nv set qos traffic-pool default-lossy memory-percent 10
+nv set qos traffic-pool roce-lossless memory-percent 90
+
+# GPU role - QoS PFC watchdog
+nv set interface swp1s0,swp3s0,swp5s0,swp7s0,swp9s0,swp11s0,swp13s0,swp15s0 qos pfc-watchdog state enable
+nv set interface swp1s1,swp3s1,swp5s1,swp7s1,swp9s1,swp11s1,swp13s1,swp15s1 qos pfc-watchdog state enable
+nv set interface swp2s0,swp4s0,swp6s0,swp8s0,swp10s0,swp12s0,swp14s0,swp16s0 qos pfc-watchdog state enable
+nv set interface swp2s1,swp4s1,swp6s1,swp8s1,swp10s1,swp12s1,swp14s1,swp16s1 qos pfc-watchdog state enable
+
+#============================================================================
+# Router policy
+#============================================================================
+nv set router bgp autonomous-system 4260396888
+nv set router bgp state enabled
+nv set router bgp router-id 10.2.1.1
+nv set router bgp graceful-restart mode full
+nv set router bgp graceful-restart restart-time 180
+nv set router bgp graceful-restart path-selection-deferral-time 180
+nv set router bgp graceful-restart stale-routes-time 180
+nv set router policy route-map LOOPBACK_BGP rule 10 action permit
+nv set router policy route-map LOOPBACK_BGP rule 10 description permit_loopback_interface_routes
+nv set router policy route-map LOOPBACK_BGP rule 10 match interface lo
+nv set router policy route-map LOOPBACK_BGP rule 10 match type ipv4
+nv set router vrr state enabled
+
+#============================================================================
+# NTP
+#============================================================================
+nv set system ntp server 0.cumulusnetworks.pool.ntp.org association-type server
+nv set system ntp server 1.cumulusnetworks.pool.ntp.org association-type server
+nv set system ntp server 2.cumulusnetworks.pool.ntp.org association-type server
+nv set system ntp server 3.cumulusnetworks.pool.ntp.org association-type server
+
+#============================================================================
+# AAA - local user 'cumulus' (password set via ZTP)
+#============================================================================
+nv set system aaa authentication order local
+nv set system aaa class nvapply action allow
+nv set system aaa class nvapply command-path / permission all
+nv set system aaa class nvshow action allow
+nv set system aaa class nvshow command-path / permission ro
+nv set system aaa class sudo action allow
+nv set system aaa class sudo command-path / permission all
+nv set system aaa role nvue-admin class nvapply
+nv set system aaa role nvue-monitor class nvshow
+nv set system aaa role system-admin class nvapply
+nv set system aaa role system-admin class sudo
+nv set system aaa user cumulus full-name cumulus,,,
+nv set system aaa user cumulus role system-admin
+nv set system aaa user cumulus state enabled
+
+#============================================================================
+# System
+#============================================================================
+nv set system api state enabled
+nv set system config auto-save state enabled
+nv set system control-plane acl acl-default-dos inbound
+nv set system control-plane acl acl-default-whitelist inbound
+nv set system hostname gsl-plane2-01
+nv set system message pre-login '##############################################################################
+#      You are accessing an Information System (IS) that is provided for authorized use only.
+##############################################################################'
+nv set system message post-login '####################################################################
+#       You are successfully logged in to: gsl-plane2-01 - site: l2-storage / arch: 2-8-9-800
+####################################################################'
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
+nv set system ssh-server state enabled
+
+#============================================================================
+# WJH - what just happened, forwarding triggers
+#============================================================================
+nv set system wjh channel forwarding trigger l2
+nv set system wjh channel forwarding trigger l3
+nv set system wjh channel forwarding trigger tunnel
+nv set system wjh state enabled
+
+#============================================================================
+# GPU VRF - EVPN, BGP
+#============================================================================
+nv set vrf GPU evpn state enabled
+nv set vrf GPU evpn vlan 3003
+nv set vrf GPU evpn vni 5003
+nv set vrf GPU loopback ip address 10.2.1.21/32
+nv set vrf GPU router bgp address-family ipv4-unicast state enabled
+nv set vrf GPU router bgp address-family ipv4-unicast redistribute connected state enabled
+nv set vrf GPU router bgp address-family ipv4-unicast route-export to-evpn state enabled
+nv set vrf GPU router bgp address-family l2vpn-evpn state enabled
+nv set vrf GPU router bgp autonomous-system 4260396888
+nv set vrf GPU router bgp state enabled
+nv set vrf GPU router bgp path-selection multipath aspath-ignore enabled
+nv set vrf GPU router bgp address-family ipv4-unicast multipaths ebgp 128
+nv set vrf GPU router bgp router-id 10.2.1.1
+nv set vrf GPU table auto
+
+#============================================================================
+# Default VRF - BGP underlay + overlay (plane-internal)
+#============================================================================
+nv set vrf default router bgp address-family ipv4-unicast state enabled
+nv set vrf default router bgp address-family ipv4-unicast redistribute connected state enabled
+nv set vrf default router bgp address-family ipv4-unicast redistribute connected route-map LOOPBACK_BGP
+nv set vrf default router bgp address-family l2vpn-evpn state enabled
+nv set vrf default router bgp autonomous-system 4260396888
+nv set vrf default router bgp state enabled
+
+# Overlay peers (numbered, loopback-to-loopback)
+nv set vrf default router bgp neighbor 10.2.1.2 peer-group overlay
+nv set vrf default router bgp neighbor 10.2.1.2 type numbered
+# internal_isl peers - every breakout subport on the ISL trunk ports (unnumbered)
+nv set vrf default router bgp neighbor swp33s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp33s0 type unnumbered
+nv set vrf default router bgp neighbor swp33s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp33s1 type unnumbered
+nv set vrf default router bgp neighbor swp34s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp34s0 type unnumbered
+nv set vrf default router bgp neighbor swp34s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp34s1 type unnumbered
+nv set vrf default router bgp neighbor swp35s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp35s0 type unnumbered
+nv set vrf default router bgp neighbor swp35s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp35s1 type unnumbered
+nv set vrf default router bgp neighbor swp36s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp36s0 type unnumbered
+nv set vrf default router bgp neighbor swp36s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp36s1 type unnumbered
+nv set vrf default router bgp neighbor swp37s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp37s0 type unnumbered
+nv set vrf default router bgp neighbor swp37s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp37s1 type unnumbered
+nv set vrf default router bgp neighbor swp38s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp38s0 type unnumbered
+nv set vrf default router bgp neighbor swp38s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp38s1 type unnumbered
+nv set vrf default router bgp neighbor swp39s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp39s0 type unnumbered
+nv set vrf default router bgp neighbor swp39s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp39s1 type unnumbered
+nv set vrf default router bgp neighbor swp40s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp40s0 type unnumbered
+nv set vrf default router bgp neighbor swp40s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp40s1 type unnumbered
+nv set vrf default router bgp neighbor swp41s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp41s0 type unnumbered
+nv set vrf default router bgp neighbor swp41s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp41s1 type unnumbered
+nv set vrf default router bgp neighbor swp42s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp42s0 type unnumbered
+nv set vrf default router bgp neighbor swp42s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp42s1 type unnumbered
+nv set vrf default router bgp neighbor swp43s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp43s0 type unnumbered
+nv set vrf default router bgp neighbor swp43s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp43s1 type unnumbered
+nv set vrf default router bgp neighbor swp44s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp44s0 type unnumbered
+nv set vrf default router bgp neighbor swp44s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp44s1 type unnumbered
+nv set vrf default router bgp neighbor swp45s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp45s0 type unnumbered
+nv set vrf default router bgp neighbor swp45s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp45s1 type unnumbered
+nv set vrf default router bgp neighbor swp46s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp46s0 type unnumbered
+nv set vrf default router bgp neighbor swp46s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp46s1 type unnumbered
+nv set vrf default router bgp neighbor swp47s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp47s0 type unnumbered
+nv set vrf default router bgp neighbor swp47s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp47s1 type unnumbered
+nv set vrf default router bgp neighbor swp48s0 peer-group internal_isl
+nv set vrf default router bgp neighbor swp48s0 type unnumbered
+nv set vrf default router bgp neighbor swp48s1 peer-group internal_isl
+nv set vrf default router bgp neighbor swp48s1 type unnumbered
+
+nv set vrf default router bgp path-selection multipath aspath-ignore enabled
+
+# Peer-group definitions
+nv set vrf default router bgp peer-group internal_isl address-family ipv4-unicast state enabled
+nv set vrf default router bgp peer-group internal_isl remote-as internal
+nv set vrf default router bgp peer-group overlay address-family ipv4-unicast state disabled
+nv set vrf default router bgp peer-group overlay address-family l2vpn-evpn state enabled
+nv set router bfd state enabled
+nv set router bfd profile overlay min-rx-interval 1000
+nv set router bfd profile overlay min-tx-interval 1000
+nv set vrf default router bgp peer-group overlay bfd profile overlay
+nv set vrf default router bgp peer-group overlay multihop-ttl 2
+nv set vrf default router bgp peer-group overlay remote-as internal
+nv set vrf default router bgp peer-group overlay update-source lo
+nv set vrf default router bgp router-id 10.2.1.1

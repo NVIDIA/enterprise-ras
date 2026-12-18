@@ -24,6 +24,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import check_secrets as cs  # noqa: E402
+import isolated_tree  # noqa: E402
 
 
 def _load():
@@ -286,9 +287,12 @@ def test_server_side_password_is_not_gated(project):
     script.done()
 
 
-def test_placeholder_policy_relaxes_complexity_but_not_change_me(project, capsys):
+def test_placeholder_policy_cannot_relax_switch_passwords(project, capsys):
+    """ADR-0078 D7c: generated configs enable hardening, so `placeholder` rejects
+    a weak switch password at the prompt instead of letting the switch refuse it."""
     answers = [("new value", "CHANGE_ME"), ("confirm", "CHANGE_ME"),  # still rejected
-               ("new value", WEAK), ("confirm", WEAK)]                  # accepted under placeholder
+               ("new value", WEAK), ("confirm", WEAK),                  # rejected: hardened switch
+               ("new value", GOOD), ("confirm", GOOD)]
     rest = {k: v for k, v in ALL_NEW.items() if k != "switch_ansible_password"}
     for key, _l, _g, hidden in ss.FIELDS[1:]:
         answers.append(("new value", rest[key]))
@@ -298,7 +302,9 @@ def test_placeholder_policy_relaxes_complexity_but_not_change_me(project, capsys
     rc, script = run(project, answers, policy="placeholder")
     assert rc == 0
     script.done()
-    assert capsys.readouterr().out.count("rejected") == 1
+    out = capsys.readouterr().out
+    assert out.count("rejected") == 2
+    assert "cannot relax switch passwords (ADR-0078 D7c)" in out and WEAK not in out
 
 
 def test_mismatched_confirmation_reprompts(project, capsys):
@@ -607,12 +613,27 @@ def test_makefile_has_secrets_targets_and_optional_arch():
     assert "ifneq ($(_SITE_ON_CLI),)\n_SECRETS_SITE := $(SITE)" in mk
 
 
+def _context_tree(tmp_path):
+    """Scratch tool root for `make -n secrets`, without `input/` or `output/`.
+
+    Copying the shared trees raced tests that create and remove sites there
+    (pipeline 80620283). `make -n secrets` reads neither, so `context_tree()`
+    copies neither (ADR-0137).
+    """
+    return isolated_tree.context_tree(tmp_path)
+
+
+def test_context_tree_does_not_copy_the_shared_input_or_output_tree(tmp_path):
+    work = _context_tree(tmp_path)
+    assert (work / "Makefile").is_file()
+    assert not (work / "input").exists()
+    assert not (work / "output").exists()
+
+
 @pytest.mark.parametrize("site", ["cust-b", None])
 def test_explicit_arch_does_not_inherit_context_site(tmp_path, site):
     """`make secrets ARCH=x` targets x/default even with a saved .era-context site (review)."""
-    work = tmp_path / "nc"
-    shutil.copytree(SCRIPTS.parent, work, ignore=shutil.ignore_patterns(
-        "output", "tests", "__pycache__", ".venv", "archive", ".era-context"))
+    work = _context_tree(tmp_path)
     (work / ".era-context").write_text("_ARCH=2-8-9-800\n_SITE=customer-b\n")  # pragma: allowlist secret
     cmd = ["make", "-n", "secrets", "ARCH=2-8-5-200"] + ([f"SITE={site}"] if site else [])
     res = subprocess.run(cmd, cwd=work, capture_output=True, text=True)

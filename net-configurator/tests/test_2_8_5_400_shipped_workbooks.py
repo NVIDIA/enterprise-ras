@@ -94,10 +94,17 @@ def test_every_node_has_one_dual_port_b3220_on_the_ns_pair():
     for site, ns_role in (("default", "core"), ("largescale", "csl")):
         rows = _wiremap(site)
         per_node = defaultdict(set)
+        bmc = defaultdict(list)
         for a, ap, z, _ in rows:
             if a.startswith("su-") and ap.startswith("B3220"):
-                per_node[a].add(z)
+                if ap.endswith(" BMC"):
+                    bmc[a].append(z)
+                else:
+                    per_node[a].add(z)
         assert per_node and all(v == {f"{ns_role}-01", f"{ns_role}-02"} for v in per_node.values()), site
+        # ADR-0112: the DPU's own BMC is one OOB cable, not a data port.
+        assert set(bmc) == set(per_node), site
+        assert all(len(v) == 1 and v[0].startswith("oob-switch-") for v in bmc.values()), site
 
 
 @pytest.mark.parametrize("site,expected", [
@@ -131,7 +138,7 @@ def test_largescale_gpu_leaf_configs_peer_with_both_spines():
 def test_arch_is_registered_everywhere_the_seven_others_are():
     assert ARCH in VALID_ARCHS
     assert MAX_SUPPORTED_SU[ARCH] == 8
-    assert OOB_SWITCHES_BY_SU[ARCH] == {1: 2, 2: 2, 3: 2, 4: 2, 5: 3, 6: 3, 7: 4, 8: 4}
+    assert OOB_SWITCHES_BY_SU[ARCH] == {1: 2, 2: 2, 3: 2, 4: 3, 5: 3, 6: 3, 7: 4, 8: 4}
     assert ARCH not in ARCH_MULTI_TIER_ONLY, "SU 1-4 are single-tier"
     tiers = ARCH_SCALING[ARCH]
     assert tiers[0].min_su == 1 and tiers[0].gsl_leaves_per_plane is None
