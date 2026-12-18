@@ -123,7 +123,9 @@ class TestMaxSupportedSu:
         # test whose name contradicted its own assertion.
         assert set(MAX_SUPPORTED_SU) == {
             "2-4-3-200", "2-4-5-400", "2-8-5-200", "2-8-5-400", "2-8-9-400",
-            "2-4-5-800", "2-8-9-800", "2-8-9-400-SP"}
+            "2-4-5-800", "2-8-9-800", "2-8-9-400-SP",
+            "2-2-1-NA", "2-4-1-NA", "2-8-1-NA", "2-2-3-400",
+        }
 
     def test_at_least_single_tier_max(self):
         # Where an arch has a single-tier cap, the validated max must be >= it.
@@ -142,13 +144,13 @@ class TestGetTier:
         "arch, su, expect_oob",
         [
             ("2-4-3-200", 1, 2),
-            ("2-4-3-200", 4, 2),
+            ("2-4-3-200", 4, 3),  # ADR-0112 DPU BMC cables
             ("2-4-3-200", 5, 3),
             ("2-4-3-200", 6, 3),
             ("2-4-3-200", 7, 4),
             ("2-4-3-200", 8, 4),
             ("2-8-5-200", 1, 2),
-            ("2-8-5-200", 4, 2),
+            ("2-8-5-200", 4, 3),  # ADR-0112 DPU BMC cables
             ("2-8-5-200", 5, 3),
             ("2-8-5-200", 6, 3),
             ("2-8-5-200", 7, 4),
@@ -158,9 +160,9 @@ class TestGetTier:
             ("2-8-9-400", 3, 3),
             ("2-8-9-400", 4, 4),
             ("2-8-9-800", 1, 2),
-            ("2-8-9-800", 4, 2),
+            ("2-8-9-800", 4, 3),  # ADR-0112 DPU BMC cables
             ("2-8-9-400-SP", 1, 2),
-            ("2-8-9-400-SP", 4, 2),
+            ("2-8-9-400-SP", 4, 3),  # ADR-0112 DPU BMC cables
         ],
     )
     def test_tier_oob_switches(self, arch, su, expect_oob):
@@ -218,6 +220,8 @@ class TestScalingTableStructure:
                 for su in range(tier.min_su, tier.max_su + 1):
                     _, row = get_arch_row(arch, su, variant)
                     expected_ns_leaves = row["ew_leaf"] if row["converged"] else row["ns_leaf"]
+                    if row.get("ns_allocation_phase") == "ns-only-consolidated-pair":
+                        expected_ns_leaves = 2  # NA arch: one N/S pair, no E/W leaf (ADR-0150)
                     assert tier.core_or_csl_leaves == expected_ns_leaves, (arch, su)
                     expected_gsl = None
                     if not row["converged"]:

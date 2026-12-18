@@ -13,8 +13,8 @@ ANSIBLE_PLAYBOOK := scripts/ansible-playbook.sh
         use show-context clear-context import \
         topology validate-topology validate validate-excel validate-ztp validate-ztp-direct \
         convert-workbook complete-workbook \
-        validate-config validate-servers validate-oob-bgp fix-ext-storage \
-        validate-ping-matrix \
+        validate-config validate-servers validate-oob-bgp validate-mh-failover fix-ext-storage \
+        validate-ping-matrix validate-lldp-hosts validate-lldp-switches \
         air-setup help-air-setup air-connect air-show air-auth-test air-ssh-check air-deploy air-destroy air-list air-budget air-full-deploy deploy-exclude-servers \
         inventory status test-coverage test-fast push-switch-configs \
         deploy validate-all
@@ -91,6 +91,7 @@ endif
 
 # Reusable architecture description block — keeps help/error messages DRY
 define print_archs
+	@echo "  2-2-3-400   (2 CPUs, 2 GPUs, 3 NICs, 400G — Air-validated: noztp SU 5)"
 	@echo "  2-4-3-200   (2 CPUs, 4 GPUs, 3 NICs, 200G)"
 	@echo "  2-4-5-400   (2 CPUs, 4 GPUs, 5 NICs, 400G — depopulated 2-8-5-200)"
 	@echo "  2-4-5-800   (2 CPUs, 4 GPUs, 5 NICs, 800G — GB300 NVL72)"
@@ -99,17 +100,24 @@ define print_archs
 	@echo "  2-8-9-400   (2 CPUs, 8 GPUs, 9 NICs, 400G)"
 	@echo "  2-8-9-800   (2 CPUs, 8 GPUs, 9 NICs, 800G — dual-plane GPU fabric)"
 	@echo "  2-8-9-400-SP (2 CPUs, 8 GPUs, 9 NICs, 400G — single-plane GPU fabric)"
+	@echo "  2-2-1-NA    (2 CPUs, 2 GPUs, 1 NIC, no E/W — inference, not yet Air-deployed)"
+	@echo "  2-4-1-NA    (2 CPUs, 4 GPUs, 1 NIC, no E/W — inference, Air-validated: noztp SU 5)"
+	@echo "  2-8-1-NA    (2 CPUs, 8 GPUs, 1 NIC, no E/W — inference, not yet Air-deployed)"
 endef
 
 # Shell-context version for use inside if/for blocks (no @ prefix, with \)
-ARCHS_ECHO = echo "  • 2-4-3-200   (2 CPUs, 4 GPUs, 3 NICs, 200G)"; \
+ARCHS_ECHO = echo "  • 2-2-3-400   (2 CPUs, 2 GPUs, 3 NICs, 400G — Air-validated: noztp SU 5)"; \
+             echo "  • 2-4-3-200   (2 CPUs, 4 GPUs, 3 NICs, 200G)"; \
              echo "  • 2-4-5-400   (2 CPUs, 4 GPUs, 5 NICs, 400G — depopulated 2-8-5-200)"; \
              echo "  • 2-4-5-800   (2 CPUs, 4 GPUs, 5 NICs, 800G — GB300 NVL72)"; \
              echo "  • 2-8-5-200   (2 CPUs, 8 GPUs, 5 NICs, 200G)"; \
              echo "  • 2-8-5-400   (2 CPUs, 8 GPUs, 5 NICs, 400G — generated only, not yet Air-deployed)"; \
              echo "  • 2-8-9-400   (2 CPUs, 8 GPUs, 9 NICs, 400G)"; \
              echo "  • 2-8-9-800   (2 CPUs, 8 GPUs, 9 NICs, 800G — dual-plane GPU fabric)";	\
-             echo "  • 2-8-9-400-SP (2 CPUs, 8 GPUs, 9 NICs, 400G — single-plane GPU fabric)";
+             echo "  • 2-8-9-400-SP (2 CPUs, 8 GPUs, 9 NICs, 400G — single-plane GPU fabric)"; \
+             echo "  • 2-2-1-NA    (2 CPUs, 2 GPUs, 1 NIC, no E/W — inference, not yet Air-deployed)"; \
+             echo "  • 2-4-1-NA    (2 CPUs, 4 GPUs, 1 NIC, no E/W — inference, Air-validated: noztp SU 5)"; \
+             echo "  • 2-8-1-NA    (2 CPUs, 8 GPUs, 1 NIC, no E/W — inference, not yet Air-deployed)";
 
 # ---------------------------------------------------------------------------
 # Case-insensitive command-line variable names
@@ -128,11 +136,18 @@ ARCHS_ECHO = echo "  • 2-4-3-200   (2 CPUs, 4 GPUs, 3 NICs, 200G)"; \
 _USER_VARS := ARCH SITE EXCEL LDAP NOZTP SIM FIX FORCE ALL MIN VRF \
               IMPORT_SITE IMPORT_SKIP_VALIDATE GENERATE_SKIP_VALIDATE \
               DEPLOY_SKIP_VALIDATE SKIP_UPLOAD SERVER_CONFIG SWITCHES_ONLY \
-              AUTO_CONFIRM RETRIES RETRY_DELAY ANSIBLE_VER AIR_DISPLAY_FIX
+              AUTO_CONFIRM RETRIES RETRY_DELAY ANSIBLE_VER AIR_DISPLAY_FIX ON_AIR
 
+# A lower/mixed-case command-line alias beats an environment or file value of
+# the canonical name (`FORCE=1 make air-destroy force=0` is off); only an
+# explicit canonical command-line value (`FORCE=...`) wins over the alias.
+# On/off flags (normalised below). Their aliases are `override` so `make -e`
+# cannot let an environment value beat them; other variables (ARCH, SITE)
+# stay plain so their later value normalisation still applies.
+_BOOL_FLAGS := NOZTP FORCE AUTO_CONFIRM SERVER_CONFIG FIX SWITCHES_ONLY
 define _alias_to_canonical
-  ifndef $(2)
-    $(2) := $$(value $(1))
+  ifneq ($$(origin $(2)),command line)
+    $(if $(filter $(2),$(_BOOL_FLAGS)),override )$(2) := $$(value $(1))
   endif
 endef
 
@@ -140,6 +155,31 @@ $(foreach _v,$(.VARIABLES),$(if $(filter command line,$(origin $(_v))),\
     $(if $(filter $(call _UC,$(_v)),$(_USER_VARS)),\
         $(if $(filter $(call _UC,$(_v)),$(_v)),,\
             $(eval $(call _alias_to_canonical,$(_v),$(call _UC,$(_v))))))))
+
+# On/off operator flags: one truth table for every recipe (ERA-255).
+#   unset, empty or 0 -> off (empty)    1 -> on (1)    anything else -> error
+# Normalised here, once, so `$(if $(NOZTP),...)` and `[ "$(NOZTP)" = "1" ]`
+# can never disagree, and FORCE=0 no longer reaches air-destroy as --force.
+
+define _normalise_flag
+  ifeq ($$(strip $$($(1))),1)
+    override $(1) := 1
+  else ifeq ($$(strip $$($(1))),0)
+    override $(1) :=
+  else ifeq ($$(strip $$($(1))),)
+    override $(1) :=
+  else
+    $$(error $(1)='$$($(1))' ($$(origin $(1))) is not a recognised value: use $(1)=1 for on, $(1)=0 or leave it unset for off)
+  endif
+endef
+
+# An explicit SERVER_CONFIG=0 is an opt-out (air-deploy --no-server-config):
+# without it NOZTP=1 turns server config on (ERA-255).
+# A recursive make sees SERVER_CONFIG already normalised to empty, so the
+# opt-out is passed down in ERA_SERVER_CONFIG_OFF.
+_SERVER_CONFIG_OFF := $(if $(filter 0,$(strip $(SERVER_CONFIG))),1,$(if $(strip $(SERVER_CONFIG)),,$(ERA_SERVER_CONFIG_OFF)))
+export ERA_SERVER_CONFIG_OFF := $(_SERVER_CONFIG_OFF)
+$(foreach _f,$(_BOOL_FLAGS),$(eval $(call _normalise_flag,$(_f))))
 
 # Normalize the ARCH *value* case-insensitively against the known set, so
 # `2-8-9-400-sp` resolves to `2-8-9-400-SP`. Only `-SP` carries uppercase, and
@@ -289,6 +329,11 @@ endif
 define detect_ldap
 	$(if $(_LDAP_ACTIVE),,$(eval _LDAP_ACTIVE := $(shell grep -A1 '^ldap:' $(INVENTORY_DIR)/group_vars/all/main.yml 2>/dev/null | grep -q 'enabled: true' && echo 1)))
 endef
+
+# Shell condition: LDAP=1 on the command line, else the inventory as it is
+# when the recipe line runs; switch-ztp-deploy regenerates it in Step 1, so
+# Step 4 follows the workbook the parser just read (ERA-254).
+_ldap_on_now = { [ "$(_LDAP_ACTIVE)" = "1" ] || grep -A1 '^ldap:' '$(INVENTORY_DIR)/group_vars/all/main.yml' 2>/dev/null | grep -q 'enabled: true'; }
 CONFIG_OUTPUT_DIR = output/$(ARCH)/$(SITE)/configs
 
 # Validate ansible-core version meets the floor. The floor is read from
@@ -311,8 +356,8 @@ endef
 # (ADR-0078: Cumulus password-security rules; placeholders such as CHANGE_ME,
 # ADR-0091/0100), or with the status page enabled but no
 # dedicated, non-placeholder status_page_password. Server-side passwords are
-# not gated. SECRETS_PASSWORD_POLICY=placeholder relaxes to
-# placeholder/empty/username only; ERA_DEV_ALLOW_PLACEHOLDER_SECRETS=1
+# not gated. SECRETS_PASSWORD_POLICY=placeholder cannot relax switch passwords
+# (generated configs enable hardening, ADR-0078 D7c); ERA_DEV_ALLOW_PLACEHOLDER_SECRETS=1
 # (development only: warns, records output/<arch>/<site>/DEV-PLACEHOLDER-SECRETS.txt)
 # accepts the shipped switch placeholders; GENERATE_SKIP_VALIDATE=1 (generate)
 # or DEPLOY_SKIP_VALIDATE=1 (deploy targets) bypasses, like their Excel gates.
@@ -527,7 +572,8 @@ help-switch-ztp-deploy:  ## Show detailed help for switch-ztp-deploy
 	@echo ""
 	@echo "DESCRIPTION:"
 	@echo "  Orchestrates the complete ZTP deployment process in one command."
-	@echo "  Sets up OOB server, generates configs, and configures ZTP server."
+	@echo "  Validates the workbook first, generates configs, then sets up the"
+	@echo "  OOB server, LDAP, the status page and the ZTP server."
 	@echo ""
 	@echo "REQUIRED:"
 	@echo "  ARCH=<type>    Architecture type ($(VALID_ARCHS))"
@@ -542,11 +588,13 @@ help-switch-ztp-deploy:  ## Show detailed help for switch-ztp-deploy
 	@echo "  make switch-ztp-deploy ARCH=2-8-5-200 LDAP=1"
 	@echo ""
 	@echo "WORKFLOW STEPS:"
-	@echo "  1. Configure OOB Server"
-	@echo "  2. Configure LDAP (if LDAP=1)"
-	@echo "  3. Generate Inventory from Excel"
-	@echo "  4. Generate Switch Configs + Topology"
-	@echo "  5. Setup ZTP Server"
+	@echo "  0. Validate the workbook (before any remote call; DEPLOY_SKIP_VALIDATE=1 skips it)"
+	@echo "  1. Generate Inventory from Excel"
+	@echo "  2. Generate Switch Configs + Topology"
+	@echo "  3. Configure OOB Server"
+	@echo "  4. Configure LDAP (if enabled; a failure stops the deploy)"
+	@echo "  5. Setup ZTP Server (skipped with NOZTP=1; a failure stops the deploy)"
+	@echo "  6. Install Operator Status Page"
 	@echo ""
 
 help-generate:  ## Show detailed help for generate
@@ -891,7 +939,8 @@ deploy-servers:  ## Deploy server configs (direct SSH) - requires ARCH, optional
 deploy-servers-via-jump:  ## Deploy server configs via ProxyJump through the OOB jump host (Air from laptop) - requires ARCH
 	$(call check_arch,$@)
 	@echo "Deploying to servers (ProxyJump via the OOB jump host) for arch=$(ARCH) site=$(SITE)..."
-	$(ANSIBLE_PLAYBOOK) playbooks/era-servers.yml -i $(INVENTORY_DIR)/hosts --ask-become-pass \
+	python3 scripts/with-server-sshpass.py -- \
+		$(ANSIBLE_PLAYBOOK) playbooks/era-servers.yml -i $(INVENTORY_DIR)/hosts --ask-become-pass \
 		-e "via_server=true" -f 5
 
 ztp-setup:  ## Setup ZTP server (dnsmasq + nginx) - requires ARCH, optional SITE
@@ -969,7 +1018,7 @@ help-secrets:  ## Show secrets usage
 	@echo "  make secrets                         edit the shared template"
 	@echo "      inventories/secrets.yml  (created from secrets.yml.example if absent)"
 	@echo "      This is the seed 'make generate' copies into every arch/site the"
-	@echo "      first time it runs, so it sets the org-wide default going forward."
+	@echo "      first time it runs. Existing sites keep their own copy."
 	@echo ""
 	@echo "  make secrets ARCH=<type> [SITE=<name>]   edit one deployment's copy"
 	@echo "      output/<arch>/<site>/inventory/group_vars/all/secrets.yml"
@@ -977,6 +1026,8 @@ help-secrets:  ## Show secrets usage
 	@echo "      ARCH and SITE must be given on the command line — .era-context is"
 	@echo "      ignored here so a bare 'make secrets' always means the template"
 	@echo "      and 'make secrets ARCH=x' always means x/default."
+	@echo "      If Step 0b reports a placeholder, use the arch and site in its path."
+	@echo "      For output/2-4-3-200/v9test/ run make secrets ARCH=2-4-3-200 SITE=v9test"
 	@echo ""
 	@echo "  The wizard prompts for active keys in docs/SECRETS_AND_VAULT.md, keeps"
 	@echo "  values you don't change, and rejects switch-side passwords"
@@ -986,7 +1037,7 @@ help-secrets:  ## Show secrets usage
 	@echo "  or deployment LDAP settings are unknown."
 	@echo "  Cumu1usLinux! is allowed without an override. Other placeholders such"
 	@echo "  as CHANGE_ME remain rejected; SECRETS_PASSWORD_POLICY=placeholder"
-	@echo "  relaxes complexity, not placeholder/empty/username checks."
+	@echo "  cannot relax switch passwords (generated configs enable hardening)."
 	@echo "  Disabled LDAP skips both LDAP passwords. Deployment settings come from"
 	@echo "  the workbook and inventory; unknown deployment state still checks LDAP."
 	@echo "  Only the shared template asks whether to configure LDAP (default no)."
@@ -1020,12 +1071,12 @@ air-auth-test:  ## Test Air API credentials and connectivity - requires ARCH
 air-deploy:  ## Create Air simulation, configure SSH, and connect - requires ARCH
 	$(call check_arch,$@)
 	$(call check_secrets)
-	@python3 scripts/air-deploy.py --arch $(ARCH) --site $(SITE) $(if $(SERVER_CONFIG),--server-config,) $(if $(NOZTP),--no-ztp,) $(if $(RETRIES),--retry-on-capacity $(RETRIES),) $(if $(RETRY_DELAY),--retry-delay $(RETRY_DELAY),)
+	@python3 scripts/air-deploy.py --arch $(ARCH) --site $(SITE) $(if $(SERVER_CONFIG),--server-config,) $(if $(_SERVER_CONFIG_OFF),--no-server-config,) $(if $(NOZTP),--no-ztp,) $(if $(RETRIES),--retry-on-capacity $(RETRIES),) $(if $(RETRY_DELAY),--retry-delay $(RETRY_DELAY),)
 
 air-deploy-retry:  ## Same as air-deploy but retries on capacity errors - RETRIES=3 RETRY_DELAY=300 by default
 	$(call check_arch,$@)
 	$(call check_secrets)
-	@python3 scripts/air-deploy.py --arch $(ARCH) --site $(SITE) $(if $(SERVER_CONFIG),--server-config,) $(if $(NOZTP),--no-ztp,) --retry-on-capacity $(or $(RETRIES),3) --retry-delay $(or $(RETRY_DELAY),300)
+	@python3 scripts/air-deploy.py --arch $(ARCH) --site $(SITE) $(if $(SERVER_CONFIG),--server-config,) $(if $(_SERVER_CONFIG_OFF),--no-server-config,) $(if $(NOZTP),--no-ztp,) --retry-on-capacity $(or $(RETRIES),3) --retry-delay $(or $(RETRY_DELAY),300)
 
 air-deploy-switches-only:  ## Deploy a switches-only, no-ZTP Air sim (no server VMs; full switch config + unconnected stubs) - requires ARCH
 	$(call check_arch,$@)
@@ -1182,7 +1233,11 @@ deploy:  ## One-command deployment: import Excel + generate + create Air sim + Z
 	fi; \
 	_LDAP=$$(python3 scripts/_check_ldap_enabled.py "$$_ARCH" "$$_SITE"); \
 	echo "╔════════════════════════════════════════════════════════════════════╗"; \
+	if [ -n "$(_SERVER_CONFIG_OFF)" ]; then \
+	echo "║           ERA Full Deployment Pipeline (server config off)         ║"; \
+	else \
 	echo "║           ERA Full Deployment Pipeline (with server config)        ║"; \
+	fi; \
 	echo "║           arch=$$_ARCH  site=$$_SITE"; \
 	echo "╚════════════════════════════════════════════════════════════════════╝"; \
 	echo ""; \
@@ -1213,8 +1268,12 @@ deploy:  ## One-command deployment: import Excel + generate + create Air sim + Z
 		echo "  ✓ Step 8: Setup ZTP Server (DHCP + nginx)"; \
 	fi; \
 	echo ""; \
-	echo "  Server config (hostname, netplan, lldp) injected via Node Instructions."; \
-	echo "  deploy-servers-via-jump is NOT needed."; \
+	if [ -n "$(_SERVER_CONFIG_OFF)" ]; then \
+		echo "  Server config off (SERVER_CONFIG=0): run 'make deploy-servers-via-jump' afterwards."; \
+	else \
+		echo "  Server config (hostname, netplan, lldp) injected via Node Instructions."; \
+		echo "  deploy-servers-via-jump is NOT needed."; \
+	fi; \
 	if [ "$(NOZTP)" = "1" ]; then \
 		echo "  Switch configs injected via Node Instructions — no DHCP/ZTP server."; \
 	fi; \
@@ -1236,7 +1295,7 @@ deploy:  ## One-command deployment: import Excel + generate + create Air sim + Z
 		echo "  Step 4/8: Creating Air simulation + injecting server config..."; \
 	fi && \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" && \
-	python3 scripts/air-deploy.py --arch $$_ARCH --site $$_SITE --server-config $(if $(NOZTP),--no-ztp,) && \
+	python3 scripts/air-deploy.py --arch $$_ARCH --site $$_SITE $(if $(_SERVER_CONFIG_OFF),--no-server-config,--server-config) $(if $(NOZTP),--no-ztp,) && \
 	echo "" && \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" && \
 	echo "  Step 4b/8: Injecting SSH key into Air jump hosts..." && \
@@ -1252,13 +1311,30 @@ deploy:  ## One-command deployment: import Excel + generate + create Air sim + Z
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" && \
 	$(MAKE) switch-ztp-deploy ARCH=$$_ARCH SITE=$$_SITE AUTO_CONFIRM=1 NOZTP=$(NOZTP) && \
 	echo "" && \
-	echo "╔════════════════════════════════════════════════════════════════════╗" && \
-	echo "║  ✅ Deployment complete (with server config)!                     ║" && \
-	echo "║                                                                    ║" && \
-	echo "║  Next steps:                                                       ║" && \
-	echo "║    make validate-all    — validate everything                      ║" && \
-	echo "║    make air-list        — show SSH connection info                 ║" && \
-	echo "╚════════════════════════════════════════════════════════════════════╝" && \
+	if [ "$(NOZTP)" = "1" ]; then \
+		echo "╔════════════════════════════════════════════════════════════════════╗"; \
+		echo "║  Air simulation booted; switch configs submitted (NOZTP=1)        ║"; \
+		echo "║                                                                    ║"; \
+		echo "║  Not verified yet: the configs apply on first boot.               ║"; \
+		echo "║    make validate-config — compare running and generated configs    ║"; \
+		echo "║    make validate-all    — validate everything                      ║"; \
+		echo "║      (both with ARCH=$$_ARCH SITE=$$_SITE)"; \
+		echo "║    make air-list        — show SSH connection info                 ║"; \
+		echo "╚════════════════════════════════════════════════════════════════════╝"; \
+	else \
+		echo "╔════════════════════════════════════════════════════════════════════╗"; \
+		if [ -n "$(_SERVER_CONFIG_OFF)" ]; then \
+		echo "║  ✅ Deployment complete (server config off: SERVER_CONFIG=0)      ║"; \
+		echo "║    make deploy-servers-via-jump — configure servers               ║"; \
+		else \
+		echo "║  ✅ Deployment complete (with server config)!                     ║"; \
+		fi; \
+		echo "║                                                                    ║"; \
+		echo "║  Next steps:                                                       ║"; \
+		echo "║    make validate-all    — validate everything                      ║"; \
+		echo "║    make air-list        — show SSH connection info                 ║"; \
+		echo "╚════════════════════════════════════════════════════════════════════╝"; \
+	fi && \
 	if [ "$(NOZTP)" = "1" ]; then \
 		echo ""; \
 		echo "⚠️  NOZTP=1 deferred-apply notice"; \
@@ -1272,7 +1348,7 @@ deploy:  ## One-command deployment: import Excel + generate + create Air sim + Z
 		echo "     systemctl status era-apply.service   # 'active (exited)' = applied"; \
 		echo ""; \
 	fi && \
-	_STATUS_URL=$$(grep 'status_page_url:' output/$$_ARCH/$$_SITE/inventory/group_vars/all/main.yml 2>/dev/null | sed 's/.*: *//'); \
+	_STATUS_URL=$$(grep 'status_page_url:' output/$$_ARCH/$$_SITE/inventory/group_vars/all/main.yml 2>/dev/null | sed 's/.*: *//') && \
 	if [ -n "$$_STATUS_URL" ]; then \
 		echo ""; \
 		echo "  ZTP Status Page: $$_STATUS_URL"; \
@@ -1434,7 +1510,7 @@ deploy-exclude-servers:  ## Deploy switches only (no server config) - requires E
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" && \
 	echo "  Step 4/8: Creating Air simulation..." && \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" && \
-	$(MAKE) air-deploy ARCH=$$_ARCH SITE=$$_SITE && \
+	$(MAKE) air-deploy ARCH=$$_ARCH SITE=$$_SITE SERVER_CONFIG=0 && \
 	echo "" && \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" && \
 	echo "  Step 4b/8: Injecting SSH key into Air jump hosts..." && \
@@ -1446,15 +1522,27 @@ deploy-exclude-servers:  ## Deploy switches only (no server config) - requires E
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" && \
 	$(MAKE) switch-ztp-deploy ARCH=$$_ARCH SITE=$$_SITE AUTO_CONFIRM=1 && \
 	echo "" && \
-	echo "╔════════════════════════════════════════════════════════════════════╗" && \
-	echo "║  ✅ Deployment complete (switches only)!                          ║" && \
-	echo "║                                                                    ║" && \
-	echo "║  Next steps:                                                       ║" && \
-	echo "║    make deploy-servers-via-jump — configure servers               ║" && \
-	echo "║    make validate-all    — validate everything                      ║" && \
-	echo "║    make air-list        — show SSH connection info                 ║" && \
-	echo "╚════════════════════════════════════════════════════════════════════╝" && \
-	_STATUS_URL=$$(grep 'status_page_url:' output/$$_ARCH/$$_SITE/inventory/group_vars/all/main.yml 2>/dev/null | sed 's/.*: *//'); \
+	if [ "$(NOZTP)" = "1" ]; then \
+		echo "╔════════════════════════════════════════════════════════════════════╗"; \
+		echo "║  Air simulation booted; switch configs submitted (NOZTP=1)        ║"; \
+		echo "║                                                                    ║"; \
+		echo "║  Not verified yet: the configs apply on first boot.               ║"; \
+		echo "║    make validate-config — compare running and generated configs    ║"; \
+		echo "║    make validate-all    — validate everything                      ║"; \
+		echo "║      (both with ARCH=$$_ARCH SITE=$$_SITE)"; \
+		echo "║    make air-list        — show SSH connection info                 ║"; \
+		echo "╚════════════════════════════════════════════════════════════════════╝"; \
+	else \
+		echo "╔════════════════════════════════════════════════════════════════════╗"; \
+		echo "║  ✅ Deployment complete (switches only)!                          ║"; \
+		echo "║                                                                    ║"; \
+		echo "║  Next steps:                                                       ║"; \
+		echo "║    make deploy-servers-via-jump — configure servers               ║"; \
+		echo "║    make validate-all    — validate everything                      ║"; \
+		echo "║    make air-list        — show SSH connection info                 ║"; \
+		echo "╚════════════════════════════════════════════════════════════════════╝"; \
+	fi && \
+	_STATUS_URL=$$(grep 'status_page_url:' output/$$_ARCH/$$_SITE/inventory/group_vars/all/main.yml 2>/dev/null | sed 's/.*: *//') && \
 	if [ -n "$$_STATUS_URL" ]; then \
 		echo ""; \
 		echo "  ZTP Status Page: $$_STATUS_URL"; \
@@ -1484,6 +1572,27 @@ define check_air_connection
 		echo "  Air SSH not configured (mode=$$_MODE) — running air-connect..."; \
 		echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
 		python3 scripts/air-connect.py --arch $(ARCH) --site $(SITE); \
+	fi
+endef
+
+# Internal: a physical (Deploy in Air = No) site has no air-connect to fill in
+# its server host_vars, so stop before Step 1 while any host switch-ztp-deploy
+# connects to (oob_server, jump, dhcp) still has ansible_host CHANGE_ME —
+# otherwise Step 5 dies on "Could not resolve hostname change_me" (ADR-0174).
+define check_physical_hosts
+	@_AIR=$$(python3 scripts/_show_deploy_in_air.py "$(INPUT_XLSX)") || { \
+		echo "  ✗ Cannot read 'Deploy in Air' from $(INPUT_XLSX) — run make validate-excel."; \
+		exit 1; \
+	}; \
+	if [ "$$_AIR" = "no" ]; then \
+		_PH=$$(python3 scripts/_show_placeholder_hosts.py "$(INVENTORY_DIR)") || exit 1; \
+		if [ -n "$$_PH" ]; then \
+			echo ""; \
+			echo "  ✗ Physical site (Deploy in Air = No): set ansible_host to your own server in:"; \
+			for f in $$_PH; do echo "      $$f"; done; \
+			echo "    (run make import first if the inventory is missing; see docs/ZTP_MODES.md)"; \
+			exit 1; \
+		fi; \
 	fi
 endef
 
@@ -1539,6 +1648,18 @@ validate-switch-health:  ## Tier-1 switch operational-health checks (apply/BGP/E
 		playbooks/validate-switch-health.yml \
 		-e "arch=$(ARCH) site=$(SITE)" \
 		-e '{"report_file": "$(CURDIR)/$(REPORT_DIR)/switch-health.txt"}'
+
+validate-mh-failover:  ## DISRUPTIVE: controlled EVPN-MH link failover + recovery on one segment (DF re-election, ping, restore) via jump - requires ARCH, optional SITE
+	$(call check_arch,$@)
+	@mkdir -p $(REPORT_DIR)
+	@echo ""
+	@echo "========================================"
+	@echo "EVPN-MH failover + recovery  arch=$(ARCH)  site=$(SITE)"
+	@echo "========================================"
+	@ANSIBLE_STDOUT_CALLBACK=minimal PYTHONUNBUFFERED=1 $(ANSIBLE_PLAYBOOK) -i $(INVENTORY_DIR)/hosts \
+		playbooks/validate-evpn-mh-failover.yml \
+		-e "arch=$(ARCH) site=$(SITE)" \
+		-e '{"report_file": "$(CURDIR)/$(REPORT_DIR)/evpn-mh-failover.txt"}'
 
 validate-oob-bgp:  ## Gating OOB↔CSL BGP check (L3 OOB only; N/A otherwise) via jump - requires ARCH, optional SITE
 	$(call check_arch,$@)
@@ -1648,6 +1769,74 @@ validate-servers:  ## Validate server config — bonds, VLANs, connectivity (run
 	fi; \
 	exit $$_AP
 
+validate-lldp-hosts:  ## Server NIC <-> switch port LLDP vs Wire Map, fresh lldpctl from every server via the [jump] host (run after recabling) - requires ARCH, optional SITE
+	$(call check_arch,$@)
+	@mkdir -p $(REPORT_DIR)
+	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+	@echo "  LLDP switch-to-host vs Wire Map  arch=$(ARCH)  site=$(SITE)"
+	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+	@rm -f "$(REPORT_DIR)/lldp-wiremap-hosts.txt"; \
+	$(ANSIBLE_PLAYBOOK) playbooks/validate-lldp.yml \
+		-i $(INVENTORY_DIR)/hosts \
+		-e '{"lldp_links": "hosts", "report_dir": "$(CURDIR)/$(REPORT_DIR)"}'; \
+	_AP=$$?; \
+	echo ""; \
+	if [ -f "$(REPORT_DIR)/lldp-wiremap-hosts.txt" ]; then \
+		cat "$(REPORT_DIR)/lldp-wiremap-hosts.txt"; \
+	else \
+		echo "  (no LLDP report generated)"; \
+	fi; \
+	exit $$_AP
+
+# validate-lldp-switches: physical Wire Map or NVIDIA Air expectations for switch
+# eth0. Unset (the default) follows the workbook's `Deploy in Air`, the same
+# signal check_air_connection uses to tell an Air site from a physical one.
+# ON_AIR (any case, via _USER_VARS) overrides it: 1/yes/true/y/on or
+# 0/no/false/n/off, values in any case. Anything else stops the target (rc 2).
+_ON_AIR_UC = $(call _UC,$(strip $(ON_AIR)))
+_LLDP_ON_AIR = $(if $(strip $(ON_AIR)),$(if $(filter 1 YES TRUE Y ON,$(_ON_AIR_UC)),yes,$(if $(filter 0 NO FALSE N OFF,$(_ON_AIR_UC)),no,invalid)),$(shell python3 scripts/_show_deploy_in_air.py "$(INPUT_XLSX)" 2>/dev/null || echo unreadable))
+
+validate-lldp-switches:  ## Switch <-> switch LLDP vs Wire Map, fresh nv LLDP from every switch via the [jump] host (no servers needed; Air vs physical from Deploy in Air, ON_AIR=0/1 overrides) - requires ARCH, optional SITE
+	$(call check_arch,$@)
+	@mkdir -p $(REPORT_DIR)
+	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+	@echo "  LLDP switch-to-switch vs Wire Map  arch=$(ARCH)  site=$(SITE)"
+	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+	@_AIR='$(_LLDP_ON_AIR)'; \
+	_WHY='$(if $(strip $(ON_AIR)),ON_AIR=$(subst ',,$(ON_AIR)),Deploy in Air in $(INPUT_XLSX))'; \
+	_TOPO="$(CURDIR)/output/$(ARCH)/$(SITE)/topology/$(ARCH)-topology.json"; \
+	case "$$_AIR" in \
+	yes) \
+		if [ ! -f "$$_TOPO" ]; then \
+			echo "  ❌ NVIDIA Air site ($$_WHY) but no generated topology at $$_TOPO — run make generate"; \
+			exit 2; \
+		fi; \
+		echo "  Expectations: NVIDIA Air ($$_WHY) — switch eth0 where the generated topology re-homes it"; \
+		_AIR_TOPO="$$_TOPO" ;; \
+	no) \
+		echo "  Expectations: physical Wire Map ($$_WHY)"; \
+		_AIR_TOPO="" ;; \
+	invalid) \
+		echo "  ❌ ON_AIR='$(subst ',,$(ON_AIR))': use 1/yes/true/on or 0/no/false/off (any case), or leave it unset to follow Deploy in Air"; \
+		exit 2 ;; \
+	*) \
+		echo "  ❌ Cannot read 'Deploy in Air' from $(INPUT_XLSX) — run make validate-excel, or set ON_AIR=1 / ON_AIR=0"; \
+		exit 2 ;; \
+	esac; \
+	rm -f "$(REPORT_DIR)/lldp-wiremap-switches.txt"; \
+	$(ANSIBLE_PLAYBOOK) playbooks/validate-lldp.yml \
+		-i $(INVENTORY_DIR)/hosts \
+		-e '{"lldp_links": "switches", "report_dir": "$(CURDIR)/$(REPORT_DIR)"}' \
+		-e "{\"lldp_air_topology\": \"$$_AIR_TOPO\"}"; \
+	_AP=$$?; \
+	echo ""; \
+	if [ -f "$(REPORT_DIR)/lldp-wiremap-switches.txt" ]; then \
+		cat "$(REPORT_DIR)/lldp-wiremap-switches.txt"; \
+	else \
+		echo "  (no LLDP report generated)"; \
+	fi; \
+	exit $$_AP
+
 validate-ping-matrix:  ## Run full server-to-server ping matrix (all VLANs) - requires ARCH
 	$(call check_arch,$@)
 	@mkdir -p $(REPORT_DIR)
@@ -1676,7 +1865,7 @@ validate-ping-matrix:  ## Run full server-to-server ping matrix (all VLANs) - re
 	fi; \
 	exit $$_AP
 
-validate-all:  ## Run all 5 validations: topology + config (canary) + ZTP + switch-health + servers (Servers N/A for switches-only) - requires ARCH
+validate-all:  ## Run all 7 validations: topology + config (canary) + ZTP + switch-health + servers + LLDP hosts + LLDP switches (Servers/LLDP hosts N/A for switches-only) - requires ARCH
 	$(call check_arch,$@)
 	@mkdir -p $(REPORT_DIR)
 	@if ls $(REPORT_DIR)/*.txt 1>/dev/null 2>&1; then \
@@ -1694,11 +1883,11 @@ validate-all:  ## Run all 5 validations: topology + config (canary) + ZTP + swit
 	@echo "╚════════════════════════════════════════════════════════════════════╝"
 	@echo ""
 	@set -o pipefail; \
-	_TOPO=PASS; _CFG=PASS; _ZTP=PASS; _SWH=PASS; _SRV=PASS; \
+	_TOPO=PASS; _CFG=PASS; _ZTP=PASS; _SWH=PASS; _SRV=PASS; _LLH=PASS; _LLS=PASS; \
 	_SWONLY=$$([ -f output/$(ARCH)/$(SITE)/.switches-only ] && echo 1 || echo 0); \
 	[ "$$_SWONLY" = "1" ] && echo "  (switches-only sim — server data-plane validation will be N/A; switch-health is the fabric gate)" && echo ""; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
-	echo "  1/5: Validating topology against wiremap..."; \
+	echo "  1/7: Validating topology against wiremap..."; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
 	{ echo "Report generated: $$(date '+%Y-%m-%d %H:%M:%S')"; echo ""; \
 	$(MAKE) validate-topology ARCH=$(ARCH) SITE=$(SITE) SKIP_UPLOAD=1 2>&1; } | tee $(REPORT_DIR)/topology-validation.txt && \
@@ -1706,7 +1895,7 @@ validate-all:  ## Run all 5 validations: topology + config (canary) + ZTP + swit
 		{ echo "  ❌ Topology validation failed"; _TOPO=FAIL; }; \
 	echo ""; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
-	echo "  2/5: Comparing running config vs generated config (root canary)..."; \
+	echo "  2/7: Comparing running config vs generated config (root canary)..."; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
 	_CFG_OK=0; \
 	for _i in 1 2 3; do \
@@ -1726,7 +1915,7 @@ validate-all:  ## Run all 5 validations: topology + config (canary) + ZTP + swit
 	fi; \
 	echo ""; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
-	echo "  3/5: Validating ZTP on switches..."; \
+	echo "  3/7: Validating ZTP on switches..."; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
 	if [ "$$_CFG" = "FAIL" ]; then \
 		echo "  ⏭️  Skipped — config validation failed (downstream tests would be noise)"; _ZTP=SKIP; \
@@ -1737,7 +1926,7 @@ validate-all:  ## Run all 5 validations: topology + config (canary) + ZTP + swit
 	fi; \
 	echo ""; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
-	echo "  4/5: Validating switch operational health (apply/BGP/EVPN)..."; \
+	echo "  4/7: Validating switch operational health (apply/BGP/EVPN)..."; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
 	if [ "$$_CFG" = "FAIL" ]; then \
 		echo "  ⏭️  Skipped — config validation failed (downstream tests would be noise)"; _SWH=SKIP; \
@@ -1748,7 +1937,7 @@ validate-all:  ## Run all 5 validations: topology + config (canary) + ZTP + swit
 	fi; \
 	echo ""; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
-	echo "  5/5: Validating server architecture..."; \
+	echo "  5/7: Validating server architecture..."; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
 	if [ "$$_SWONLY" = "1" ]; then \
 		echo "  ⏭️  N/A — switches-only sim (no server VMs deployed)"; _SRV=NA; \
@@ -1758,6 +1947,26 @@ validate-all:  ## Run all 5 validations: topology + config (canary) + ZTP + swit
 		echo "  ✅ Server validation passed"; \
 	else \
 		echo "  ❌ Server validation failed"; _SRV=FAIL; \
+	fi; \
+	echo ""; \
+	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
+	echo "  6/7: Validating LLDP switch-to-host cabling vs Wire Map..."; \
+	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
+	if [ "$$_SWONLY" = "1" ]; then \
+		echo "  ⏭️  N/A — switches-only sim (no server VMs deployed)"; _LLH=NA; \
+	elif $(MAKE) validate-lldp-hosts ARCH=$(ARCH) SITE=$(SITE); then \
+		echo "  ✅ LLDP switch-to-host passed"; \
+	else \
+		echo "  ❌ LLDP switch-to-host failed (report: $(REPORT_DIR)/lldp-wiremap-hosts.txt)"; _LLH=FAIL; \
+	fi; \
+	echo ""; \
+	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
+	echo "  7/7: Validating LLDP switch-to-switch cabling vs Wire Map..."; \
+	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
+	if $(MAKE) validate-lldp-switches ARCH=$(ARCH) SITE=$(SITE); then \
+		echo "  ✅ LLDP switch-to-switch passed"; \
+	else \
+		echo "  ❌ LLDP switch-to-switch failed (report: $(REPORT_DIR)/lldp-wiremap-switches.txt)"; _LLS=FAIL; \
 	fi; \
 	echo ""; \
 	_STATUS_PAGE=$$(grep -q 'status_page_enabled.*[Yy]es\|status_page_enabled.*[Tt]rue' $(INVENTORY_DIR)/group_vars/all/main.yml 2>/dev/null && echo 1); \
@@ -1775,14 +1984,16 @@ validate-all:  ## Run all 5 validations: topology + config (canary) + ZTP + swit
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
 	echo "                      Validation Summary"; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
-	printf "  1/5  Topology            %s\n" "$$(_mark $$_TOPO)"; \
-	printf "  2/5  Config Comparison   %s\n" "$$(_mark $$_CFG)"; \
-	printf "  3/5  ZTP                 %s\n" "$$(_mark $$_ZTP)"; \
-	printf "  4/5  Switch Health       %s\n" "$$(_mark $$_SWH)"; \
-	printf "  5/5  Servers             %s\n" "$$(_mark $$_SRV)"; \
+	printf "  1/7  Topology            %s\n" "$$(_mark $$_TOPO)"; \
+	printf "  2/7  Config Comparison   %s\n" "$$(_mark $$_CFG)"; \
+	printf "  3/7  ZTP                 %s\n" "$$(_mark $$_ZTP)"; \
+	printf "  4/7  Switch Health       %s\n" "$$(_mark $$_SWH)"; \
+	printf "  5/7  Servers             %s\n" "$$(_mark $$_SRV)"; \
+	printf "  6/7  LLDP hosts          %s\n" "$$(_mark $$_LLH)"; \
+	printf "  7/7  LLDP switches       %s\n" "$$(_mark $$_LLS)"; \
 	echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
 	echo ""; \
-	if [ "$$_TOPO" = "FAIL" ] || [ "$$_ZTP" = "FAIL" ] || [ "$$_CFG" = "FAIL" ] || [ "$$_SWH" = "FAIL" ] || [ "$$_SRV" = "FAIL" ]; then \
+	if [ "$$_TOPO" = "FAIL" ] || [ "$$_ZTP" = "FAIL" ] || [ "$$_CFG" = "FAIL" ] || [ "$$_SWH" = "FAIL" ] || [ "$$_SRV" = "FAIL" ] || [ "$$_LLH" = "FAIL" ] || [ "$$_LLS" = "FAIL" ]; then \
 		echo "╔════════════════════════════════════════════════════════════════════╗"; \
 		echo "║  ⚠️  Some validations failed — review the output above            ║"; \
 		echo "╚════════════════════════════════════════════════════════════════════╝"; \
@@ -1825,8 +2036,15 @@ restart-ldap-direct:  ## Restart LDAP via direct SSH - requires ARCH, optional S
 switch-ztp-deploy:  ## Complete ZTP deployment - requires ARCH, optional SITE LDAP=1
 	$(call check_arch,$@)
 	$(call check_secrets)
+	@# Validate before anything reaches a server (security review #6): this is the
+	@# documented `make import && make switch-ztp-deploy` path, which otherwise
+	@# never runs the validator. DEPLOY_SKIP_VALIDATE=1 escapes it.
+	@if [ "$(DEPLOY_SKIP_VALIDATE)" != "1" ]; then \
+		python3 scripts/validate_excel.py input/$(ARCH)/$(SITE)/$(ARCH).xlsx || \
+			{ echo "❌ Excel validation failed — aborting deploy. Fix the issues above (or DEPLOY_SKIP_VALIDATE=1 to override)."; exit 1; }; \
+	fi
 	$(check_air_connection)
-	$(detect_ldap)
+	$(check_physical_hosts)
 	@echo ""
 	@echo "╔════════════════════════════════════════════════════════════════════╗"
 	@echo "║           ERA Switch ZTP Deployment                                ║"
@@ -1834,21 +2052,21 @@ switch-ztp-deploy:  ## Complete ZTP deployment - requires ARCH, optional SITE LD
 	@echo "╚════════════════════════════════════════════════════════════════════╝"
 	@echo ""
 	@echo "This workflow will:"
-	@echo "  ✓ Step 1: Configure OOB Server (gateway/routing)"
+	@echo "  ✓ Step 1: Generate Inventory from Excel"
+	@echo "  ✓ Step 2: Generate Switch Configurations + Topology"
+	@echo "  ✓ Step 3: Configure OOB Server (gateway/routing)"
 	@if [ "$(_LDAP_ACTIVE)" = "1" ]; then \
-		echo "  ✓ Step 2: Configure LDAP Server"; \
+		echo "  ✓ Step 4: Configure LDAP Server (LDAP=1)"; \
 	else \
-		echo "  ○ Step 2: LDAP Server (skipped - set ldap_enabled=Yes in Excel or add LDAP=1)"; \
+		echo "  ✓ Step 4: Configure LDAP Server if the workbook enables it (ldap_enabled=Yes, or LDAP=1)"; \
 	fi
-	@echo "  ✓ Step 3: Generate Inventory from Excel"
-	@echo "  ✓ Step 4: Generate Switch Configurations + Topology"
 	@if [ "$(NOZTP)" = "1" ]; then \
-		echo "  ✓ Step 5: Install Operator Status Page (nginx + /reports/)"; \
-		echo "  ⏭  Step 6: Setup ZTP Server (DHCP + ztp.sh)  — SKIPPED (NOZTP=1)"; \
+		echo "  ⏭  Step 5: Setup ZTP Server (DHCP + ztp.sh)  — SKIPPED (NOZTP=1)"; \
+		echo "  ✓ Step 6: Install Operator Status Page (nginx + /reports/)"; \
 		echo "      Switch configs were already injected directly into Air via Node Instructions."; \
 	else \
-		echo "  ✓ Step 5: Install Operator Status Page (nginx + /reports/)"; \
-		echo "  ✓ Step 6: Setup ZTP Server (DHCP + ztp.sh)"; \
+		echo "  ✓ Step 5: Setup ZTP Server (DHCP + ztp.sh)"; \
+		echo "  ✓ Step 6: Install Operator Status Page (nginx + /reports/)"; \
 	fi
 	@echo ""
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -1858,31 +2076,12 @@ switch-ztp-deploy:  ## Complete ZTP deployment - requires ARCH, optional SITE LD
 	fi
 	@echo ""
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-	@echo "  STEP 1/6: Configure OOB Server"
+	@echo "  STEP 1/6: Generate Inventory from Excel"
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-	@$(ANSIBLE_PLAYBOOK) playbooks/setup-oob-server.yml -i $(INVENTORY_DIR)/hosts
-	@echo ""
-	@if [ "$(_LDAP_ACTIVE)" = "1" ]; then \
-		echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
-		echo "  STEP 2/6: Configure LDAP Server"; \
-		echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
-		$(ANSIBLE_PLAYBOOK) playbooks/era-servers.yml -i $(INVENTORY_DIR)/hosts --tags ldap; \
-		echo ""; \
-	fi
-	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-	@echo "  STEP 3/6: Generate Inventory from Excel"
-	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-	@# Validate before parsing configs onto hardware (security review #6): this is the
-	@# documented `make import && make switch-ztp-deploy` path, which otherwise
-	@# never runs the validator. DEPLOY_SKIP_VALIDATE=1 escapes it.
-	@if [ "$(DEPLOY_SKIP_VALIDATE)" != "1" ]; then \
-		python3 scripts/validate_excel.py input/$(ARCH)/$(SITE)/$(ARCH).xlsx || \
-			{ echo "❌ Excel validation failed — aborting deploy. Fix the issues above (or DEPLOY_SKIP_VALIDATE=1 to override)."; exit 1; }; \
-	fi
 	python3 scripts/excel_parser.py --arch $(ARCH) --site $(SITE) --skip-validate
 	@echo ""
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-	@echo "  STEP 4/6: Generate Switch Configurations + Topology"
+	@echo "  STEP 2/6: Generate Switch Configurations + Topology"
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 	@mkdir -p $(CONFIG_OUTPUT_DIR)
 	$(ANSIBLE_PLAYBOOK) playbooks/generate-cli-configs.yml \
@@ -1891,30 +2090,57 @@ switch-ztp-deploy:  ## Complete ZTP deployment - requires ARCH, optional SITE LD
 	python3 scripts/topology_generator.py generate --arch $(ARCH) --site $(SITE)
 	@echo ""
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-	@echo "  STEP 5/6: Install Operator Status Page"
+	@echo "  STEP 3/6: Configure OOB Server"
 	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-	@echo "  Status page is independent of ZTP — runs even in NOZTP=1 so the"
-	@echo "  operator dashboard + /reports/ landing zone exist for validate-*."
-	@$(ANSIBLE_PLAYBOOK) playbooks/setup-status-page.yml -i $(INVENTORY_DIR)/hosts \
-		-e "config_output_dir=../$(CONFIG_OUTPUT_DIR)"
+	@$(ANSIBLE_PLAYBOOK) playbooks/setup-oob-server.yml -i $(INVENTORY_DIR)/hosts
 	@echo ""
+	@[ -f '$(INVENTORY_DIR)/group_vars/all/main.yml' ] || { echo "❌ $(INVENTORY_DIR)/group_vars/all/main.yml is missing after Step 1; cannot tell whether LDAP is enabled."; exit 1; }
+	@if $(_ldap_on_now); then \
+		echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
+		echo "  STEP 4/6: Configure LDAP Server"; \
+		echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
+		$(ANSIBLE_PLAYBOOK) playbooks/era-servers.yml -i $(INVENTORY_DIR)/hosts --tags ldap || exit 1; \
+		echo ""; \
+	fi
+	@# ERA-254: the ztp-server role stages, checks and activates the provisioning
+	@# set before the status page copies the same configs into /var/www/ztp/configs
+	@# (one host in L2 OOB), so a failed Step 5 stops make before Step 6 publishes.
 	@if [ "$(NOZTP)" = "1" ]; then \
 		echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
-		echo "  STEP 6/6: Setup ZTP Server  ⏭  SKIPPED (NOZTP=1)"; \
+		echo "  STEP 5/6: Setup ZTP Server  ⏭  SKIPPED (NOZTP=1)"; \
 		echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
 		echo "  Switch configs were injected directly into Air via Node Instructions."; \
 		echo "  No DHCP/HTTP ZTP server needed."; \
 	else \
 		echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
-		echo "  STEP 6/6: Setup ZTP Server"; \
+		echo "  STEP 5/6: Setup ZTP Server"; \
 		echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; \
 		$(ANSIBLE_PLAYBOOK) playbooks/setup-ztp-server.yml -i $(INVENTORY_DIR)/hosts \
 			-e "config_output_dir=../$(CONFIG_OUTPUT_DIR)"; \
 	fi
 	@echo ""
-	@echo "╔════════════════════════════════════════════════════════════════════╗"
-	@echo "║           ✅ ZTP DEPLOYMENT COMPLETE!                              ║"
-	@echo "╚════════════════════════════════════════════════════════════════════╝"
+	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+	@echo "  STEP 6/6: Install Operator Status Page"
+	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+	@echo "  Status page is independent of ZTP — runs even in NOZTP=1 so the"
+	@echo "  operator dashboard + /reports/ landing zone exist for validate-*."
+	@$(ANSIBLE_PLAYBOOK) playbooks/setup-status-page.yml -i $(INVENTORY_DIR)/hosts \
+		-e "config_output_dir=../$(CONFIG_OUTPUT_DIR)" \
+		$(if $(filter 1,$(NOZTP)),,-e status_page_configs_served_by_ztp=true)
+	@echo ""
+	@if [ "$(NOZTP)" = "1" ]; then \
+		echo "╔════════════════════════════════════════════════════════════════════╗"; \
+		echo "║  OOB, LDAP and status page set up (NOZTP=1)                        ║"; \
+		echo "╚════════════════════════════════════════════════════════════════════╝"; \
+		echo ""; \
+		echo "  Switch configs were submitted to Air as Node Instructions and apply"; \
+		echo "  on first boot. Not verified yet: run make validate-config ARCH=$(ARCH) SITE=$(SITE)"; \
+		echo "  (or make validate-all ARCH=$(ARCH) SITE=$(SITE))."; \
+	else \
+		echo "╔════════════════════════════════════════════════════════════════════╗"; \
+		echo "║           ✅ ZTP DEPLOYMENT COMPLETE!                              ║"; \
+		echo "╚════════════════════════════════════════════════════════════════════╝"; \
+	fi
 	@echo ""
 	@echo "  arch=$(ARCH)  site=$(SITE)"
 	@echo ""
@@ -1923,7 +2149,7 @@ switch-ztp-deploy:  ## Complete ZTP deployment - requires ARCH, optional SITE LD
 	@echo "  2. Verify ZTP server (from the OOB subnet): curl http://<ztp-server-ip>/scripts/ztp.sh"
 	@echo "  3. Validate switches after boot:"
 	@echo ""
-	@echo "     make validate-ztp ARCH=$(ARCH) SITE=$(SITE)"
+	@echo "     make validate-config ARCH=$(ARCH) SITE=$(SITE)"
 	@echo ""
 	@echo "     or directly (requires SSH access to each switch):"
 	@echo ""
@@ -1937,7 +2163,7 @@ switch-ztp-deploy:  ## Complete ZTP deployment - requires ARCH, optional SITE LD
 	@echo "  • Update configs:   make ztp-update ARCH=$(ARCH) SITE=$(SITE)"
 	@echo "  • Push configs:     make push-switch-configs ARCH=$(ARCH) SITE=$(SITE)"
 	@echo "  • Compare configs:  make validate-config ARCH=$(ARCH) SITE=$(SITE)"
-	@if [ "$(_LDAP_ACTIVE)" = "1" ]; then \
+	@if $(_ldap_on_now); then \
 		echo "  • Restart LDAP:     make restart-ldap ARCH=$(ARCH) SITE=$(SITE)"; \
 	fi
 	@_STATUS_URL=$$(grep 'status_page_url:' $(INVENTORY_DIR)/group_vars/all/main.yml 2>/dev/null | sed 's/.*: *//'); \

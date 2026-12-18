@@ -29,6 +29,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 
 import check_secrets as cs  # noqa: E402
+import isolated_tree  # noqa: E402
 
 ROLE_TASKS = REPO / "roles" / "ztp-server" / "tasks" / "main.yml"
 PLAYBOOK = REPO / "playbooks" / "setup-status-page.yml"
@@ -37,10 +38,7 @@ ASSERT_NAME = "Refuse a missing or placeholder status_page_password (ADR-0091)"
 SWITCH = "Zq9#Synth-Hardened"  # pragma: allowlist secret
 DEDICATED = "St@tus-Pag3-Dedicated"  # pragma: allowlist secret
 
-TOOL_WORKBOOKS = sorted(
-    list((REPO / "input").glob("*/default/*.xlsx"))
-    + list((REPO / "input").glob("*/largescale/*.xlsx"))
-    + list((REPO / "input").glob("*.xlsx")))
+TOOL_WORKBOOKS = sorted(isolated_tree.published_workbooks(flat=True))
 E2E_FIXTURES = REPO.parent / "release" / "e2e" / "fixtures"
 E2E_WORKBOOKS = sorted(E2E_FIXTURES.glob("*.xlsx"))
 SHIPPED_WORKBOOKS = TOOL_WORKBOOKS + E2E_WORKBOOKS
@@ -60,7 +58,8 @@ def _task(path, name):
 
 
 def _htpasswd_task(path):
-    return next(t for t in _tasks(path) if ".htpasswd" in str(t.get("shell", "")))
+    return next(t for t in _tasks(path)
+                if ".htpasswd" in str(t.get("shell", "")) and "stdin" in (t.get("args") or {}))
 
 
 def test_every_shipped_workbook_has_the_status_page_off():
@@ -69,8 +68,12 @@ def test_every_shipped_workbook_has_the_status_page_off():
         assert len(E2E_WORKBOOKS) >= 8
     on = []
     for wb_path in SHIPPED_WORKBOOKS:
-        ws = openpyxl.load_workbook(wb_path, read_only=True)["Deployment"]
-        values = {str(r[0]).strip(): r[1] for r in ws.iter_rows(values_only=True) if r and r[0]}
+        wb = openpyxl.load_workbook(wb_path, read_only=True)
+        try:
+            values = {str(r[0]).strip(): r[1]
+                      for r in wb["Deployment"].iter_rows(values_only=True) if r and r[0]}
+        finally:
+            wb.close()
         if str(values.get("status_page_enabled", "No")).strip().lower() not in ("no", "false"):
             on.append(wb_path.relative_to(REPO.parent))
     assert on == [], f"status page shipped enabled in: {on}"

@@ -31,12 +31,16 @@ network:
       dhcp4: no
       optional: true
 {% endfor %}
-{% if data_ifaces | length >= 2 and dev.bond_ip1 is defined and dev.bond_ip1 %}
+{# ADR-0125: with storage EVPN-MH off a host may have one authored storage
+   leg; it keeps bond0 (one member) so its storage address survives. #}
+{% set bond0_min = 2 if storage_multihoming_enabled | default(true) else 1 %}
+{% if data_ifaces | length >= bond0_min and dev.bond_ip1 is defined and dev.bond_ip1 %}
   bonds:
     bond0:
       interfaces:
-        - {{ data_ifaces[0] }}
-        - {{ data_ifaces[1] }}
+{% for iface in data_ifaces[:2] %}
+        - {{ iface }}
+{% endfor %}
       addresses:
         - {{ dev.bond_ip1 }}
       nameservers:

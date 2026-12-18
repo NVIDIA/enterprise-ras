@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent
-_SHIPPED_SITES = ("default", "largescale")
+_SHIPPED_SITES = ("default", "largescale", "l2-storage")
 
 
 def _topologies():

@@ -27,6 +27,7 @@ import ipaddress
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import openpyxl
@@ -42,6 +43,7 @@ BASE = REPO / "input" / "2-8-5-200" / "default" / "2-8-5-200.xlsx"
 
 sys.path.insert(0, str(REPO / "scripts"))
 from intake_reader import column_map, header_row  # noqa: E402
+import isolated_tree  # noqa: E402
 
 AIR_SUBNET = "10.78.255.0/24"
 AIR_SUBNET_ROW = "Air Management Subnet"
@@ -142,19 +144,11 @@ def _errors(xlsx):
 def _generate(xlsx, tmp_path, tag=""):
     """Generate inventory for `xlsx` and return {host: host_vars text}."""
     site = "pytest" + tag + tmp_path.name[-8:]
-    inp = REPO / "input" / "2-8-5-200" / site
-    out = REPO / "output" / "2-8-5-200" / site
-    inp.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(xlsx, inp / "2-8-5-200.xlsx")
-    try:
-        subprocess.run([sys.executable, "scripts/excel_parser.py",
-                        "--arch", "2-8-5-200", "--site", site],
-                       capture_output=True, text=True, cwd=str(REPO), check=True)
-        return {hv.stem: hv.read_text()
-                for hv in (out / "inventory" / "host_vars").glob("*.yml")}
-    finally:
-        shutil.rmtree(inp, ignore_errors=True)
-        shutil.rmtree(out, ignore_errors=True)
+    root = isolated_tree.parser_tree(Path(tempfile.mkdtemp(dir=tmp_path)), with_data_models=True)
+    isolated_tree.seed_site(root, "2-8-5-200", site, src=xlsx)
+    p, inv = isolated_tree.run_parser(root, "2-8-5-200", site)
+    assert p.returncode == 0, p.stdout + p.stderr
+    return {hv.stem: hv.read_text() for hv in (inv / "host_vars").glob("*.yml")}
 
 
 def _var(text, key):

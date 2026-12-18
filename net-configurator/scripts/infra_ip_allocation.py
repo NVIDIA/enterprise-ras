@@ -200,9 +200,32 @@ def infra_gateway(subnet, declared=None):
 DHCP_POOL_PREFERRED_OFFSETS = (100, 200)
 
 
+def _dnsmasq_eligible(address: int) -> bool:
+    """dnsmasq skips class-C .0 and .255 even when they are subnet hosts."""
+    first, last = address >> 24, address & 0xff
+    return not (192 <= first <= 223 and last in (0, 255))
+
+
+def _eligible_runs(start: int, end: int):
+    """Yield inclusive runs of eligible addresses within one free block."""
+    for address in range(start, end + 1):
+        if not _dnsmasq_eligible(address):
+            if start < address:
+                yield start, address - 1
+            start = address + 1
+    if start <= end:
+        yield start, end
+
+
 def dhcp_pool(subnet, taken, preferred=DHCP_POOL_PREFERRED_OFFSETS,
-              claimant="DHCP pool"):
-    """Pick the ``(start, end)`` of the dnsmasq pool on ``subnet``.
+              claimant="DHCP pool", avoid_taken=False, clients=0):
+    """Return the single range used by Air and legacy callers."""
+    return dhcp_ranges(subnet, taken, preferred, claimant, avoid_taken, clients)[0]
+
+
+def dhcp_ranges(subnet, taken, preferred=DHCP_POOL_PREFERRED_OFFSETS,
+                claimant="DHCP pool", avoid_taken=False, clients=0, *, split=False):
+    """Pick the dnsmasq ranges on ``subnet``. Physical OOB can span free blocks.
 
     The historical pool is ``network + 100 .. network + 200``; when both
     ends are usable hosts of the subnet it is kept, so a /24 renders the
@@ -210,24 +233,66 @@ def dhcp_pool(subnet, taken, preferred=DHCP_POOL_PREFERRED_OFFSETS,
     consecutive usable hosts not in ``taken`` (declared hosts, gateway,
     SVIs, placed infra), so a /26 gets a pool inside ``.129-.190`` instead
     of ``.100-.200``. Raises ``InfraCapacityError`` when no host is free.
+
+    ``avoid_taken`` (OOB planes, ADR-0112): hosts on the OOB VLAN hold static
+    addresses that dnsmasq does not know about, so the historical range is
+    kept only when no ``taken`` address is inside it and it holds at least
+    ``clients`` addresses; otherwise the longest free run is used. The
+    air-mgmt plane keeps the old behaviour: its statics are ``dhcp-host``
+    reservations, which may sit inside the range.
     """
     net = parse_network(subnet)
     lo, hi = (_as_address(p, net) for p in preferred)
     hosts = list(net.hosts())
-    if lo is not None and hi is not None and lo in hosts and hi in hosts and lo <= hi:
-        return str(lo), str(hi)
     held = taken_addresses(subnet, taken)
-    best, run = [], []
+    if lo is not None and hi is not None and lo in hosts and hi in hosts and lo <= hi:
+        if not avoid_taken:
+            return [(str(lo), str(hi))]
+        span = pool_size((lo, hi))
+        if span >= clients and not any(lo <= h <= hi for h in held):
+            return [(str(lo), str(hi))]
+
+    blocks = []
     for host in hosts:
         if host in held:
-            run = []
             continue
-        run.append(host)
-        if len(run) > len(best):
-            best = list(run)
-    if not best:
+        if blocks and int(blocks[-1][1]) + 1 == int(host):
+            blocks[-1] = (blocks[-1][0], host)
+        else:
+            blocks.append((host, host))
+    if not blocks:
+        if avoid_taken and lo is not None and hi is not None \
+                and lo in hosts and hi in hosts and lo <= hi:
+            # Preserve the legacy fallback. The validator reports the clash.
+            return [(str(lo), str(hi))]
         raise InfraCapacityError(net, claimant, 0, taken_count=len(held & set(hosts)))
-    return str(best[0]), str(best[-1])
+
+    # Preserve the longest raw block so existing leases can renew. Blocks
+    # are in address order, so max and the stable sort both break ties low.
+    primary = max(blocks, key=lambda block: int(block[1]) - int(block[0]) + 1)
+    ranges = [(str(primary[0]), str(primary[1]))]
+    remaining = clients - pool_size(primary)
+    if not split or remaining <= 0:
+        return ranges
+
+    blocks.remove(primary)
+    blocks.sort(key=pool_size, reverse=True)
+    # Explicit DHCP requests can claim addresses dnsmasq skips when offering
+    # leases. Keep those addresses out of the extra ranges entirely.
+    for start, end in blocks:
+        for lo, hi in _eligible_runs(int(start), int(end)):
+            size = min(remaining, hi - lo + 1)
+            ranges.append((str(ipaddress.IPv4Address(lo)), str(ipaddress.IPv4Address(lo + size - 1))))
+            remaining -= size
+            if remaining == 0:
+                return ranges
+    return ranges
+
+
+def pool_size(pool):
+    """Number of dynamic leases dnsmasq can offer in an inclusive range."""
+    lo, hi = (int(ipaddress.IPv4Address(a)) for a in pool)
+    return sum(_dnsmasq_eligible(address) for address in range(lo, hi + 1))
 
 
 def assert_inside(subnet, address, claimant="infrastructure"):

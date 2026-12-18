@@ -27,8 +27,11 @@ INPUT = NC / "input"
 sys.path.insert(0, str(NC / "scripts"))
 
 import flat_workbook_parity as fwp  # noqa: E402
+import isolated_tree  # noqa: E402
 
-ARCHS = fwp.discover_archs(INPUT)
+# Arch names from the published workbooks: `discover_archs(INPUT)` would list
+# `input/<arch>/`, where other tests' scratch sites live (ADR-0137).
+ARCHS = tuple(sorted({p.parent.parent.name for p in isolated_tree.published_workbooks()}))
 
 
 def test_input_tree_has_archs():
@@ -95,9 +98,11 @@ def test_flat_workbook_site_name(arch, prefix, scale):
     assert site == ("sample" if prefix == "sample" else scale)
 
 
-def test_check_reports_clean():
-    """The aggregate the promotion gate calls agrees with the tests above."""
-    problems = fwp.check(INPUT)
+def test_check_reports_clean(tmp_path):
+    """The aggregate the promotion gate calls agrees with the tests above.
+
+    Run on a copy of the published workbooks: `check()` lists `input/<arch>/`."""
+    problems = fwp.check(isolated_tree.published_mirror(tmp_path))
     assert problems == [], "\n".join(problems)
 
 

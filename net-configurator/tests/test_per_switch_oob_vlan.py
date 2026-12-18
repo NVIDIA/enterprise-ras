@@ -1,21 +1,18 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""One VLAN per OOB switch must reach the access ports, not just the SVI.
+"""Per-switch OOB VLAN: generator variables, and why validate-excel rejects it.
 
-The Nodes sheet has carried a per-switch `OOB VLAN` column since ADR-0028, and
-`resolve_oob_vlans()` builds a `vlan_by_switch` map from it — but only the L3
-side consumed it, to compute `svi_ip`/`gateway`. The access-port bridge VLAN was
-resolved globally ("first VLAN named OOB*") and then hardcoded to `access 200`
-in the template.
-
-So a switch placed on VLAN 201 got an SVI on the 201 subnet while its host ports
-stayed in VLAN 200 — BMCs in a different broadcast domain from their own
-gateway. Silently, because every individual piece was valid. A half-wired
-feature is worse than an absent one: the workbook accepts the input and the tool
-ignores it for the data plane.
+The Switch Data `OOB VLAN` column (ADR-0028) lets each OOB switch name its own
+OOB VLAN, and the generator resolves `oob_access_vlan`, `oob_vni` and the SVI
+address from it. `oob_nvue_cli.j2` still puts the bridge, the VNI binding and
+the SVI on literal VLAN 200, so a switch on VLAN 201 renders access ports in
+201 but `vlan 200 vni 4201` and `vlan200` on the 201 subnet. ERA-256
+(ADR-0184): multi-VLAN OOB is not supported in this release and validate-excel
+rejects the layout. The fixture runs the parser with `--skip-validate`, so the
+generator-level tests below keep the per-switch resolution, the starting point
+for v10, under test.
 """
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,13 +23,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
 import yaml
+import isolated_tree  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent
 ARCH = "2-8-9-800"
-_COPY_IGNORE = shutil.ignore_patterns(
-    "output", "archive", ".git", ".venv*", "__pycache__", "*.pyc",
-    ".pytest_cache", ".era-secrets", "legacy",
-)
 
 
 @pytest.fixture(scope="module")
@@ -41,8 +35,8 @@ def split_vlan_tree(tmp_path_factory):
     src = NC / "input" / ARCH / "default" / f"{ARCH}.xlsx"
     if not src.exists():
         pytest.skip(f"no default workbook for {ARCH}")
-    dst = tmp_path_factory.mktemp("nc") / "nc"
-    shutil.copytree(NC, dst, ignore=_COPY_IGNORE)
+    dst = isolated_tree.context_tree(tmp_path_factory.mktemp("nc"))
+    isolated_tree.seed_site(dst, ARCH)
     xlsx = dst / "input" / ARCH / "default" / f"{ARCH}.xlsx"
 
     wb = openpyxl.load_workbook(xlsx)
@@ -87,8 +81,11 @@ def test_vni_follows_the_same_vlan(split_vlan_tree):
     assert _host_vars(split_vlan_tree, "oob-switch-02")["oob_vni"] == 4201
 
 
-def test_access_ports_land_on_the_switchs_own_vlan(split_vlan_tree):
-    """The regression itself: host ports must not be pinned to 200."""
+def test_access_ports_follow_the_switch_but_bridge_and_svi_stay_on_200(split_vlan_tree):
+    """Access ports follow the per-switch VLAN; the template keeps 200 elsewhere.
+
+    This inconsistency is why validate-excel rejects the layout (ADR-0184).
+    """
     gen = subprocess.run(
         ["ansible-playbook", "playbooks/generate-cli-configs.yml",
          "-i", f"output/{ARCH}/default/inventory/hosts",
@@ -102,18 +99,26 @@ def test_access_ports_land_on_the_switchs_own_vlan(split_vlan_tree):
         got = {int(m) for m in re.findall(
             r"bridge domain br_default access (\d+)", txt)}
         assert got == {want}, (
-            f"{switch}: access ports land on VLAN(s) {sorted(got)}, expected "
-            f"{want} — a switch's BMCs would sit in a different broadcast "
-            f"domain from their own SVI")
+            f"{switch}: access ports land on VLAN(s) {sorted(got)}, expected {want}")
+        assert re.search(r"^nv set bridge domain br_default vlan 200 vni \d+$", txt, re.M)
+        assert "nv set interface vlan200 vlan 200" in txt
 
 
-def test_svi_and_access_vlan_agree(split_vlan_tree):
-    """The SVI subnet and the access VLAN must describe the same network.
+def test_svi_address_and_access_vlan_agree_in_host_vars(split_vlan_tree):
+    """In host_vars the SVI address and the access VLAN describe one network.
 
-    This is the invariant that was actually violated: the L3 side honoured the
-    per-switch VLAN while the L2 side did not.
+    The rendered SVI interface is still `vlan200` (see the test above).
     """
     hv = _host_vars(split_vlan_tree, "oob-switch-02")
     assert hv["oob_access_vlan"] == 201
     assert str(hv.get("vrr_ip", "")).startswith("192.168.201."), (
         f"SVI {hv.get('vrr_ip')} is not on the VLAN 201 subnet")
+
+
+def test_validate_excel_rejects_the_split_layout(split_vlan_tree):
+    """ERA-256 / ADR-0184: multi-VLAN OOB is not supported in this release."""
+    xlsx = split_vlan_tree / "input" / ARCH / "default" / f"{ARCH}.xlsx"
+    r = subprocess.run([sys.executable, "scripts/validate_excel.py", str(xlsx)],
+                       cwd=split_vlan_tree, capture_output=True, text=True)
+    assert r.returncode != 0
+    assert "multi-VLAN OOB is not supported in this release" in r.stdout

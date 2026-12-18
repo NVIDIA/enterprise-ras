@@ -75,8 +75,10 @@
       # not the old serial loop. Parallelism happens inside this single shell
       # task (Ansible doesn't stream, but the whole thing finishes in seconds).
       # Per-switch output (CONNECTION_FAILED / CONFIG_FETCH_FAILED / config) is
-      # emitted between @@@SW@@@<name> markers and reshaped into the original
-      # running_configs contract below, so the compare task is unchanged.
+      # emitted as one `@@@SW@@@<name> <base64>` line per switch and reshaped
+      # into the original running_configs contract below. Base64 keeps switch
+      # text data: a switch that prints its own marker cannot add or rename a
+      # record (ERA-253).
       shell: |
         IFS= read -r SSHPASS; export SSHPASS
         OPTS="-o StrictHostKeyChecking=no -o ConnectTimeout=10 -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
@@ -86,12 +88,15 @@
             echo "CONNECTION_FAILED";
           else
             timeout 30 sshpass -e ssh $OPTS cumulus@{{ hostvars[item].ansible_host }} 'nv config show -o commands 2>/dev/null || nv config show --output commands 2>/dev/null || nv config show 2>/dev/null' || echo "CONFIG_FETCH_FAILED";
+            CLVER=$(timeout 15 sshpass -e ssh $OPTS cumulus@{{ hostvars[item].ansible_host }} 'sed -n s/^DISTRIB_RELEASE=//p /etc/lsb-release' 2>/dev/null | head -n 1 | tr -cd '0-9.');
+            echo "@@@CLVER@@@${CLVER}";
           fi ) > "$WORK/{{ item }}.out" 2>/dev/null &
         {% endfor %}
         wait
         {% for item in switch_list %}
-        echo "@@@SW@@@{{ item }}"
-        cat "$WORK/{{ item }}.out" 2>/dev/null
+        printf '%s ' "@@@SW@@@{{ item }}"
+        base64 -w0 < "$WORK/{{ item }}.out" 2>/dev/null
+        echo
         {% endfor %}
         rm -rf "$WORK"
       args:
@@ -100,12 +105,47 @@
       changed_when: false
       no_log: true
 
+    # Not no_log: it prints only counts and inventory names, never a record.
+    - name: Fail closed unless every switch has exactly one fan-out record
+      assert:
+        that:
+          - _fanout_records | length == cfg_fanout.stdout_lines | length
+          - _fanout_names | unique | length == _fanout_names | length
+          - _fanout_names | sort == switch_list | sort
+        fail_msg: >-
+          Expected exactly one well-formed fan-out record per switch: got
+          {{ cfg_fanout.stdout_lines | length }} line(s), {{ _fanout_records | length }}
+          well-formed, for {{ switch_list | length }} switch(es). Missing:
+          {{ switch_list | difference(_fanout_names) | join(', ') }}
+        quiet: true
+      vars:
+        _fanout_records: "{{ cfg_fanout.stdout_lines | select('match', '^@@@SW@@@[^ ]+ [A-Za-z0-9+/]*={0,2}$') | list }}"
+        _fanout_names: "{{ _fanout_records | map('split', ' ') | map('first') | map('regex_replace', '^@@@SW@@@', '') | list }}"
+
+    # The fan-out appends the Cumulus version the switch reports
+    # (/etc/lsb-release, digits and dots only) after its running config,
+    # behind a final @@@CLVER@@@ marker. Empty when the switch did not say.
+    - name: Record the Cumulus version each switch reports
+      set_fact:
+        switch_cl_versions: "{{ switch_cl_versions | default({}) | combine({_name: (_ver if (_ver | replace('.', '')).isdigit() else '')}) }}"
+      vars:
+        _name: "{{ item.split(' ')[0] | regex_replace('^@@@SW@@@', '') }}"
+        _out: "{{ item.split(' ')[1] | b64decode }}"
+        _ver: "{{ (_out.rsplit('@@@CLVER@@@', 1)[1] | trim) if '@@@CLVER@@@' in _out else '' }}"
+      loop: "{{ cfg_fanout.stdout_lines }}"
+      loop_control:
+        label: "{{ item.split(' ')[0] | regex_replace('^@@@SW@@@', '') }}"
+      no_log: true
+
     - name: Reshape parallel output into running_configs (preserves contract)
       set_fact:
-        _rc: "{{ (_rc | default([])) + [ {'item': (item.split('\n')[0]), 'stdout': (item.split('\n')[1:] | join('\n')), 'stdout_lines': (item.split('\n')[1:])} ] }}"
-      loop: "{{ cfg_fanout.stdout.split('@@@SW@@@') | reject('equalto', '') | list }}"
+        _rc: "{{ (_rc | default([])) + [ {'item': (_block.split('\n')[0]), 'stdout': (_block.split('\n')[1:] | join('\n')), 'stdout_lines': (_block.split('\n')[1:])} ] }}"
+      vars:
+        _name: "{{ item.split(' ')[0] | regex_replace('^@@@SW@@@', '') }}"
+        _block: "{{ _name ~ '\n' ~ (item.split(' ')[1] | b64decode).rsplit('@@@CLVER@@@', 1)[0] }}"
+      loop: "{{ cfg_fanout.stdout_lines }}"
       loop_control:
-        label: "{{ item.split('\n')[0] }}"
+        label: "{{ item.split(' ')[0] | regex_replace('^@@@SW@@@', '') }}"
       # Accumulating fact carries every switch's full config — without no_log
       # Ansible reprints the growing fact each iteration -> O(N^2) output blowup.
       no_log: true
@@ -163,7 +203,18 @@
       shell: |
         SWITCH="{{ item.item }}"
         HOST="{{ hostvars[item.item].ansible_host }}"
-        STATUS="{{ item.stdout_lines[0] | default('') }}"
+        # First line of the reply from the switch, read as data from the staged
+        # file: never template switch text into this script (ERA-253).
+        STATUS=
+        IFS= read -r STATUS < /tmp/run_${SWITCH}.txt || true
+        # Prefer the version the switch reports; else the site's pinned target.
+        CL_VERSION="{{ switch_cl_versions[item.item] if switch_cl_versions is defined and item.item in switch_cl_versions else '' }}"
+        CL_SOURCE=switch
+        if [ -z "$CL_VERSION" ]; then
+          CL_VERSION="{{ hostvars[item.item].cumulus_target_version | default('') }}"
+          CL_SOURCE=inventory
+        fi
+        [ -z "$CL_VERSION" ] && CL_SOURCE=unknown
 
         echo "=========================================="
         echo "Switch: ${SWITCH} (${HOST})"
@@ -184,6 +235,10 @@
         # /tmp/gen_${SWITCH}.txt and /tmp/run_${SWITCH}.txt are written by the
         # two `copy:` tasks above. Do not reintroduce a heredoc here.
 
+        {% if (hostvars[item.item].ip_assignment_mode | default('')) == 'dhcp' %}
+        # Air delivered software BFD to Cumulus VX (ADR-0170): compare with that.
+        sed -i 's/^nv set router bfd offload enabled$/nv set router bfd offload disabled/' /tmp/gen_${SWITCH}.txt
+        {% endif %}
         # Normalize both through the Python normalizer
         # This expands interface ranges/groups into individual lines
         python3 /tmp/normalize_nvue.py < /tmp/gen_${SWITCH}.txt > /tmp/gen_norm_${SWITCH}.txt
@@ -192,10 +247,18 @@
         gen_count=$(wc -l < /tmp/gen_norm_${SWITCH}.txt)
         run_count=$(wc -l < /tmp/run_norm_${SWITCH}.txt)
 
-        # Lines in generated but not in running (MISSING from switch)
-        # Filter out lines where running config has a hashed/encrypted version (passwords, secrets)
+        # Lines in generated but not in running (MISSING from switch).
+        # REQUIRED applied config (ADR-0138) = every normalized line of the
+        # generated <host>-config.sh EXCEPT: implicit defaults NVUE never echoes
+        # (normalize_nvue.py _IMPLICIT_PATTERNS), the secret values below that
+        # the switch stores hashed/encrypted, and keys the operator nv-unsets
+        # (Custom_Config, below), and the `nv unset` of the LDAP bind-dn/secret
+        # that every switch template emits (ADR-0168: an instruction, never state).
+        # A missing required line is a MISMATCH and
+        # fails the play. Match the secret paths exactly: a bare `password`
+        # also hid every `password-hardening` line.
         comm -23 /tmp/gen_norm_${SWITCH}.txt /tmp/run_norm_${SWITCH}.txt > /tmp/missing_raw_${SWITCH}.txt
-        grep -v -E '(ldap secret|ldap bind-password|password)' \
+        grep -v -E '(ldap secret|ldap bind-password|aaa user [^ ]+ password |^nv unset system aaa ldap bind-dn$)' \
           /tmp/missing_raw_${SWITCH}.txt > /tmp/missing_${SWITCH}.txt || true
         missing_count=$(wc -l < /tmp/missing_${SWITCH}.txt)
 
@@ -266,6 +329,23 @@
         extra_filter="${extra_filter}"'|nv set nve vxlan enable on$|nv set nve vxlan state enabled$'
         extra_filter="${extra_filter}"'|nv set system config backup enable off$'
         extra_filter="${extra_filter}"'|nv set system lldp tlv egress-policy dcbx-(ets-config|ets-recomm|pfc) enable on$)'
+        # CL519-BEGIN
+        # Cumulus 5.19.0 and later add a default IPv6 control-plane ACL to every
+        # switch (5.19 What's New; the same 17 lines on all 8 switches of ERA-221
+        # phase 1). Only its exact shipped lines, and only on 5.19.0 or later.
+        # Any other rule, port, action, ACL or binding stays EXTRA.
+        if [ -n "$CL_VERSION" ] && [ "$(printf '%s\n' 5.19.0 "$CL_VERSION" | sort -V | head -n 1)" = 5.19.0 ]; then
+          cl519_filter='(nv set acl acl-ipv6-default-whitelist type ipv6$'
+          cl519_filter="${cl519_filter}"'|nv set acl acl-ipv6-default-whitelist rule 90[0-4]0 (action deny|match ip protocol tcp)$'
+          cl519_filter="${cl519_filter}"'|nv set acl acl-ipv6-default-whitelist rule 9000 match ip tcp dest-port 4222$'
+          cl519_filter="${cl519_filter}"'|nv set acl acl-ipv6-default-whitelist rule 9010 match ip tcp dest-port 4223$'
+          cl519_filter="${cl519_filter}"'|nv set acl acl-ipv6-default-whitelist rule 9020 match ip tcp dest-port 9100$'
+          cl519_filter="${cl519_filter}"'|nv set acl acl-ipv6-default-whitelist rule 9030 match ip tcp dest-port 8001$'
+          cl519_filter="${cl519_filter}"'|nv set acl acl-ipv6-default-whitelist rule 9040 match ip tcp dest-port 2623$'
+          cl519_filter="${cl519_filter}"'|nv set system control-plane acl acl-ipv6-default-whitelist inbound$)'
+          extra_filter="${extra_filter}|${cl519_filter}"
+        fi
+        # CL519-END
         grep -v -E "${extra_filter}" \
           /tmp/extra_raw_${SWITCH}.txt > /tmp/extra_${SWITCH}.txt || true
         extra_count=$(wc -l < /tmp/extra_${SWITCH}.txt)
@@ -344,6 +424,8 @@
         echo ""
         echo "===RAW-DETAIL==="
         echo ""
+        echo "Cumulus version: ${CL_VERSION:-unknown} (${CL_SOURCE})"
+        echo ""
         echo "-- Lines filtered as defaults (running has, ignored as NVUE auto) --"
         comm -13 /tmp/extra_${SWITCH}.txt /tmp/extra_raw_${SWITCH}.txt | sed 's/^/  ~ /' || true
         echo ""
@@ -378,12 +460,20 @@
       loop_control:
         label: "{{ item.item.item }}"
 
+    # One result per switch: the comparator's own first RESULT: line. Switch
+    # text printed after it is data, even when it looks like a marker (ERA-253).
+    - name: Take each switch's result from its comparator line
+      set_fact:
+        _config_results: >-
+          {% set r = [] %}{% for item in diff_results.results %}{% set l = item.stdout_lines | default([]) | select('match', '^RESULT:') | list %}{% set _ = r.append(l[0] if l else 'RESULT:UNKNOWN') %}{% endfor %}{{ r }}
+      run_once: true
+
     - name: Calculate summary
       set_fact:
         total_switches: "{{ switch_list | length }}"
-        match_count: "{{ diff_results.results | selectattr('stdout', 'search', 'RESULT:MATCH') | list | length }}"
-        fail_count: "{{ diff_results.results | selectattr('stdout', 'search', 'RESULT:FAILED') | list | length }}"
-        mismatch_count: "{{ diff_results.results | selectattr('stdout', 'search', 'RESULT:MISMATCH') | list | length }}"
+        match_count: "{{ _config_results | select('equalto', 'RESULT:MATCH') | list | length }}"
+        fail_count: "{{ _config_results | select('equalto', 'RESULT:FAILED') | list | length }}"
+        mismatch_count: "{{ _config_results | select('equalto', 'RESULT:MISMATCH') | list | length }}"
       run_once: true
 
     - name: Display summary

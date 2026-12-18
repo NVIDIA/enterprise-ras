@@ -12,7 +12,6 @@
 """
 import ast
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -25,6 +24,7 @@ NC = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(NC / "scripts"))
 
 from validate_excel import ValidationResult, validate_loopbacks  # noqa: E402
+import isolated_tree  # noqa: E402
 
 
 def _recipe(target):
@@ -47,9 +47,7 @@ _AIR_DEPLOY_CLASSES = ("TestResolveInfraNodes or TestSwitchNIPasswordNotLeaked o
 
 def test_air_deploy_import_failure_is_not_a_skip(tmp_path):
     """Break air-deploy.py in a private copy: its tests must fail, not skip."""
-    tree = tmp_path / "nc"
-    shutil.copytree(NC, tree, ignore=shutil.ignore_patterns(
-        "output", "archive", ".git", ".venv*", "__pycache__", "*.pyc", ".pytest_cache"))
+    tree = isolated_tree.context_tree(tmp_path, keep=("tests",))
     (tree / "scripts" / "air-deploy.py").write_text('raise ImportError("broken on purpose")\n')
     r = subprocess.run([sys.executable, "-m", "pytest", "tests/test_topology_generator.py",
                         "-q", "-p", "no:cacheprovider", "-o", "addopts=", "-rs",

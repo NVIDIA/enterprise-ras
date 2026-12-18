@@ -20,8 +20,6 @@ Driven through the real parser as a subprocess against mutated copies of a
 shipped workbook, so they exercise the `make import` path.
 """
 import re
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -31,6 +29,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
+import isolated_tree  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 PARSER = REPO / "scripts" / "excel_parser.py"
@@ -43,31 +42,35 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-def gen():
-    """Build a scratch site from a shipped workbook, mutate, run the real parser."""
-    made = []
+def gen(tmp_path):
+    """Build a scratch site from a shipped workbook, mutate, run the real parser.
+
+    The parser runs from a private copy of `scripts/` + `inventories/` under
+    `tmp_path`, so the scratch site's `input/` and `output/` live there too.
+    Creating it in the shared tool root raced other tests that copy that tree
+    in parallel (pipeline 80620283: `input/2-8-9-800/era54-b` vanished
+    mid-copy in test_secrets_setup.py).
+    """
+    root = isolated_tree.parser_tree(tmp_path)
 
     def _run(arch, site, mutate=None):
-        in_dir = REPO / "input" / arch / site
-        out_dir = REPO / "output" / arch / site
-        made.append((in_dir, out_dir))
-        in_dir.mkdir(parents=True, exist_ok=True)
-        dst = in_dir / f"{arch}.xlsx"
-        shutil.copy2(REPO / "input" / arch / "default" / f"{arch}.xlsx", dst)
+        dst = isolated_tree.seed_site(root, arch, site)
         if mutate:
             wb = openpyxl.load_workbook(dst)
             mutate(wb)
             wb.save(dst)
-        p = subprocess.run(
-            [sys.executable, str(PARSER), "--arch", arch, "--site", site,
-             "--skip-validate"],
-            capture_output=True, text=True, cwd=str(REPO))
-        return p, (out_dir / "inventory")
+        return isolated_tree.run_parser(root, arch, site, "--skip-validate")
 
-    yield _run
-    for in_dir, out_dir in made:
-        shutil.rmtree(in_dir, ignore_errors=True)
-        shutil.rmtree(out_dir, ignore_errors=True)
+    return _run
+
+
+def test_gen_never_writes_into_the_shared_tool_root(gen):
+    p, inv = gen(ARCH_GSL, "era54-iso")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (inv / "host_vars").is_dir()
+    assert REPO not in inv.parents
+    assert not (REPO / "input" / ARCH_GSL / "era54-iso").exists()
+    assert not (REPO / "output" / ARCH_GSL / "era54-iso").exists()
 
 
 def _hv(inv, host):

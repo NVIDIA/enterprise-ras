@@ -1,0 +1,608 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+RESULT|oob-switch-02|OK|172.20.0.204|oob-switch-02
+---RAW:lldp_nv---
+@@PORT eth0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "cust-net-edge-02": {
+      "age": "224",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:88:21:03",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "10.255.255.2"
+          },
+          "3": {
+            "management-address-ipv6": "fe80::4ab0:2dff:fe0d:c70f"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "cust-net-edge-02"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "swp14",
+        "mtu": 9216,
+        "name": "swp14",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {},
+          "mau-oper-type": "1000BaseTFD - Four-pair Category 5 UTP, full duplex mode"
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp12
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "ubuntu": {
+      "age": "225",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {},
+        "chassis-id": "48:b0:2d:92:d8:4d",
+        "management-ifinfo": {
+          "2": {
+            "management-address-ipv4": "192.168.200.36"
+          }
+        },
+        "system-description": "Ubuntu 22.04.5 LTS Linux 5.15.0-164-generic #174-Ubuntu SMP Fri Nov 14 20:25:16 UTC 2025 x86_64",
+        "system-name": "ubuntu"
+      },
+      "lldp-med": {
+        "capability": {},
+        "device-type": "",
+        "inventory": {}
+      },
+      "port": {
+        "description": "eth0",
+        "name": "48:b0:2d:92:d8:4d",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "mac"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp16
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "ubuntu": {
+      "age": "225",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {},
+        "chassis-id": "48:b0:2d:5c:a9:e5",
+        "management-ifinfo": {
+          "2": {
+            "management-address-ipv4": "192.168.200.38"
+          }
+        },
+        "system-description": "Ubuntu 22.04.5 LTS Linux 5.15.0-164-generic #174-Ubuntu SMP Fri Nov 14 20:25:16 UTC 2025 x86_64",
+        "system-name": "ubuntu"
+      },
+      "lldp-med": {
+        "capability": {},
+        "device-type": "",
+        "inventory": {}
+      },
+      "port": {
+        "description": "eth0",
+        "name": "48:b0:2d:5c:a9:e5",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "mac"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp20
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "ubuntu": {
+      "age": "225",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {},
+        "chassis-id": "48:b0:2d:36:2f:63",
+        "management-ifinfo": {
+          "2": {
+            "management-address-ipv4": "192.168.200.40"
+          }
+        },
+        "system-description": "Ubuntu 22.04.5 LTS Linux 5.15.0-164-generic #174-Ubuntu SMP Fri Nov 14 20:25:16 UTC 2025 x86_64",
+        "system-name": "ubuntu"
+      },
+      "lldp-med": {
+        "capability": {},
+        "device-type": "",
+        "inventory": {}
+      },
+      "port": {
+        "description": "eth0",
+        "name": "48:b0:2d:36:2f:63",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "mac"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp24
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "ubuntu": {
+      "age": "225",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {},
+        "chassis-id": "48:b0:2d:aa:2e:b6",
+        "management-ifinfo": {
+          "2": {
+            "management-address-ipv4": "192.168.200.42"
+          }
+        },
+        "system-description": "Ubuntu 22.04.5 LTS Linux 5.15.0-164-generic #174-Ubuntu SMP Fri Nov 14 20:25:16 UTC 2025 x86_64",
+        "system-name": "ubuntu"
+      },
+      "lldp-med": {
+        "capability": {},
+        "device-type": "",
+        "inventory": {}
+      },
+      "port": {
+        "description": "eth0",
+        "name": "48:b0:2d:aa:2e:b6",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "mac"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp29
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "ubuntu": {
+      "age": "225",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {},
+        "chassis-id": "48:b0:2d:97:d9:c1",
+        "management-ifinfo": {
+          "2": {
+            "management-address-ipv4": "192.168.200.20"
+          }
+        },
+        "system-description": "Ubuntu 22.04.5 LTS Linux 5.15.0-164-generic #174-Ubuntu SMP Fri Nov 14 20:25:16 UTC 2025 x86_64",
+        "system-name": "ubuntu"
+      },
+      "lldp-med": {
+        "capability": {},
+        "device-type": "",
+        "inventory": {}
+      },
+      "port": {
+        "description": "eth0",
+        "name": "48:b0:2d:97:d9:c1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "mac"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp33
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "ubuntu": {
+      "age": "225",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {},
+        "chassis-id": "48:b0:2d:9a:2e:74",
+        "management-ifinfo": {
+          "2": {
+            "management-address-ipv4": "192.168.200.22"
+          }
+        },
+        "system-description": "Ubuntu 22.04.5 LTS Linux 5.15.0-164-generic #174-Ubuntu SMP Fri Nov 14 20:25:16 UTC 2025 x86_64",
+        "system-name": "ubuntu"
+      },
+      "lldp-med": {
+        "capability": {},
+        "device-type": "",
+        "inventory": {}
+      },
+      "port": {
+        "description": "eth0",
+        "name": "48:b0:2d:9a:2e:74",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "mac"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp37
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "ubuntu": {
+      "age": "226",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {},
+        "chassis-id": "48:b0:2d:1b:96:d8",
+        "management-ifinfo": {
+          "2": {
+            "management-address-ipv4": "192.168.200.24"
+          }
+        },
+        "system-description": "Ubuntu 22.04.5 LTS Linux 5.15.0-164-generic #174-Ubuntu SMP Fri Nov 14 20:25:16 UTC 2025 x86_64",
+        "system-name": "ubuntu"
+      },
+      "lldp-med": {
+        "capability": {},
+        "device-type": "",
+        "inventory": {}
+      },
+      "port": {
+        "description": "eth0",
+        "name": "48:b0:2d:1b:96:d8",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "mac"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp4
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "ubuntu": {
+      "age": "226",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {},
+        "chassis-id": "48:b0:2d:7a:db:6b",
+        "management-ifinfo": {
+          "2": {
+            "management-address-ipv4": "192.168.200.16"
+          }
+        },
+        "system-description": "Ubuntu 22.04.5 LTS Linux 5.15.0-164-generic #174-Ubuntu SMP Fri Nov 14 20:25:16 UTC 2025 x86_64",
+        "system-name": "ubuntu"
+      },
+      "lldp-med": {
+        "capability": {},
+        "device-type": "",
+        "inventory": {}
+      },
+      "port": {
+        "description": "eth0",
+        "name": "48:b0:2d:7a:db:6b",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "mac"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp41
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "ubuntu": {
+      "age": "226",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {},
+        "chassis-id": "48:b0:2d:00:22:00",
+        "management-ifinfo": {
+          "2": {
+            "management-address-ipv4": "192.168.200.26"
+          }
+        },
+        "system-description": "Ubuntu 22.04.5 LTS Linux 5.15.0-164-generic #174-Ubuntu SMP Fri Nov 14 20:25:16 UTC 2025 x86_64",
+        "system-name": "ubuntu"
+      },
+      "lldp-med": {
+        "capability": {},
+        "device-type": "",
+        "inventory": {}
+      },
+      "port": {
+        "description": "eth0",
+        "name": "48:b0:2d:00:22:00",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "mac"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp49
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "226",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          },
+          "2": {
+            "management-address-ipv6": "fe80::4ab0:2dff:fe5d:11cd"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "oob_uplink",
+        "mtu": 9216,
+        "name": "swp57s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {},
+          "mau-oper-type": "100GbaseCR4 - 100GBASE-R PCS/PMA over 4 lane shielded copper balanced cable"
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp51
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-02": {
+      "age": "226",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:c0:27:03",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.12"
+          },
+          "2": {
+            "management-address-ipv6": "fe80::4ab0:2dff:fec0:2703"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-02"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "oob_uplink",
+        "mtu": 9216,
+        "name": "swp57s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {},
+          "mau-oper-type": "100GbaseCR4 - 100GBASE-R PCS/PMA over 4 lane shielded copper balanced cable"
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp8
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "ubuntu": {
+      "age": "227",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {},
+        "chassis-id": "48:b0:2d:fc:01:bf",
+        "management-ifinfo": {
+          "2": {
+            "management-address-ipv4": "192.168.200.18"
+          }
+        },
+        "system-description": "Ubuntu 22.04.5 LTS Linux 5.15.0-164-generic #174-Ubuntu SMP Fri Nov 14 20:25:16 UTC 2025 x86_64",
+        "system-name": "ubuntu"
+      },
+      "lldp-med": {
+        "capability": {},
+        "device-type": "",
+        "inventory": {}
+      },
+      "port": {
+        "description": "eth0",
+        "name": "48:b0:2d:fc:01:bf",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "mac"
+      }
+    }
+  },
+  "state": "enabled"
+}

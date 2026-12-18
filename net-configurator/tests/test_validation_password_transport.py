@@ -96,6 +96,10 @@ CASES = [
      "server_ansible_password", SERVER_VARS, []),
     ("validate-ping-matrix.yml", "Collect results from all servers (parallel, batched)",
      "server_ansible_password", SERVER_VARS, []),
+    ("validate-lldp.yml", "Collect server LLDP in parallel (fan-out of probe calls)",
+     "server_ansible_password", SERVER_VARS, ["server_validate_probe.sh"]),
+    ("validate-lldp.yml", "Collect switch LLDP in parallel (fan-out of probe calls)",
+     "switch_password", {"switch_list": ["sw1", "sw2"]}, ["switch_lldp_probe.sh"]),
 ]
 REMOTE_SUDO_PROBES = {"switch_health_probe.sh", "oob_bgp_probe.sh"}
 

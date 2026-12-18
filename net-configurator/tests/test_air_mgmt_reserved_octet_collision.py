@@ -39,14 +39,13 @@ from oob_reserved import (  # noqa: E402
     EXT_STORAGE_FIRST_OCTET,
     EXT_STORAGE_MAX_NODES,
 )
+import isolated_tree  # noqa: E402
 
 
 def _committed_sites():
     """(arch, site) for every shipped workbook. A glob, not `git ls-files`: the
     public tree is not a git checkout and has no monorepo parent."""
-    return sorted((p.parts[-3], p.parts[-2])
-                  for site in ("default", "largescale")
-                  for p in REPO.glob(f"input/*/{site}/*.xlsx"))
+    return sorted((p.parts[-3], p.parts[-2]) for p in isolated_tree.published_workbooks())
 
 
 SITES = _committed_sites()

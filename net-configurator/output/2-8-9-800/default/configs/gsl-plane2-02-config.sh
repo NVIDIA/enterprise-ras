@@ -154,6 +154,9 @@ nv set system message pre-login '###############################################
 nv set system message post-login '####################################################################
 #       You are successfully logged in to: gsl-plane2-02 - site: default / arch: 2-8-9-800
 ####################################################################'
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
 nv set system ssh-server state enabled
 
 #============================================================================

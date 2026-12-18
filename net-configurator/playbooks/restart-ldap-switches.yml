@@ -45,14 +45,14 @@
       run_once: true
 
     - name: Restart LDAP service on each switch
-      # The password is passed via `environment:` rather than interpolated into
-      # the shell body, so it never lands in the rendered `cmd` string that is
-      # stored in `restart_results`. `no_log` is deliberately NOT set here: the
-      # two tasks below parse `restart_results[].stdout`, and no_log would
-      # censor it and report every switch as failed.
-      environment:
-        SSHPASS: "{{ switch_password }}"
+      # The password arrives on the task's stdin and is exported as SSHPASS
+      # inside this shell only, for `sshpass -e` (ADR-0090, ADR-0145). Not via
+      # `environment:`: Ansible prepends that as `SSHPASS=...` to the module
+      # command, i.e. to the argv of `/bin/sh -c` on the jump host. no_log keeps
+      # the stdin module argument out of the output; the registered
+      # `restart_results[].stdout` the tasks below parse is not censored.
       shell: |
+        IFS= read -r SSHPASS; export SSHPASS
         echo "=== Processing {{ item }} ({{ hostvars[item].ansible_host }}) ==="
 
         # Check if nslcd@mgmt service exists (check loaded units, not just unit files)
@@ -91,10 +91,13 @@
           echo "⚠ Service not found - LDAP not installed yet"
           echo "NOT_FOUND"
         fi
+      args:
+        stdin: "{{ switch_password }}"
       loop: "{{ ldap_switches }}"
       register: restart_results
       changed_when: false
       failed_when: false
+      no_log: true
 
     - name: Display results for each switch
       debug:

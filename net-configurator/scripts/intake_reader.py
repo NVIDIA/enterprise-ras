@@ -120,8 +120,8 @@ def read_section(ws, title, columns):
 # one flat list.
 #
 # Matched by NAME, explicitly -- NOT by "column B is empty". `netq_ip` is a
-# real setting that ships with a blank value in the shipped workbooks, so a
-# shape-based rule would silently drop it.
+# real setting that legacy workbooks carry with a blank value (the shipped
+# ones dropped it, ADR-0172), so a shape-based rule would silently drop it.
 SECTION_BANNERS = frozenset({
     "general", "network", "management", "telemetry", "advanced",
     "air deployment", "versions", "setting", "switch function",
@@ -160,8 +160,8 @@ def read_deployment(ws):
         # Skip section banners (see SECTION_BANNERS). BOTH conditions are
         # required. Name alone would swallow a legitimate setting that
         # happens to be called "Setting" (covered by a test); empty-value
-        # alone would swallow `netq_ip`, which ships blank in the shipped
-        # workbooks. A banner is a known name AND no value.
+        # alone would swallow `netq_ip`, which legacy workbooks carry blank
+        # (the shipped ones dropped it, ADR-0172). A banner is a known name AND no value.
         if is_section_banner(name) and value in (None, ""):
             continue
         key = str(name).strip()

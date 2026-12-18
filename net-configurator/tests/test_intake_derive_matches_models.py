@@ -83,7 +83,7 @@ def test_derived_values_match_the_arch_model(arch, site):
 
 def test_no_arch_is_silently_skipped():
     """The guard is worthless if it skips. Pin the count."""
-    assert len(ARCHS) == 8
+    assert len(ARCHS) == 12  # 8 + the three ERA-00017 NA archs (ADR-0150) + 2-2-3-400 (ERA-212)
 
 
 def test_near_miss_names_are_excluded_alongside_a_genuine_match():

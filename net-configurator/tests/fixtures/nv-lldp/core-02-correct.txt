@@ -1,0 +1,2221 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+RESULT|core-02|OK|192.168.200.12|core-02
+---RAW:lldp_nv---
+@@PORT swp27
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          },
+          "2": {
+            "management-address-ipv6": "fe80::4ab0:2dff:fe5d:11cd"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp27",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp28s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp28s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp28s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp28s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp29s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp29s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp29s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp29s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp30s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp30s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp30s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp30s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp31s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp31s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp31s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp31s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp32s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp32s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp32s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp32s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp33s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp33s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp33s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp33s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp34s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp34s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp34s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp34s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp35s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp35s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp35s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp35s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp36s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp36s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp36s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp36s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp37s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp37s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp37s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp37s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp38s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp38s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp38s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp38s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp39s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp39s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp39s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp39s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp40s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp40s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp40s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp40s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp41s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp41s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp41s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp41s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp42s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp42s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp42s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp42s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp43s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp43s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp43s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp43s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp44s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp44s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp44s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp44s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp45s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp45s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp45s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp45s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp46s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp46s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp46s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp46s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp47s0
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp47s0",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}
+@@PORT swp47s1
+{
+  "application-tlv": {},
+  "dcbx-ets-config-tlv": "disabled",
+  "dcbx-ets-recomm-tlv": "disabled",
+  "dcbx-pfc-tlv": "disabled",
+  "lldp-tlv-filtered-rx": 0,
+  "neighbor": {
+    "core-01": {
+      "age": "3",
+      "bridge": {
+        "vlan": {}
+      },
+      "chassis": {
+        "capability": {
+          "is-bridge": {},
+          "is-router": {}
+        },
+        "chassis-id": "48:b0:2d:5d:11:cd",
+        "management-ifinfo": {
+          "1": {
+            "management-address-ipv4": "172.16.176.11"
+          }
+        },
+        "system-description": "Cumulus Linux version 5.18.3 running on QEMU Standard PC (i440FX + PIIX, 1996)",
+        "system-name": "core-01"
+      },
+      "lldp-med": {
+        "capability": {
+          "capabilities": {},
+          "inventory": {},
+          "location": {},
+          "mdi-pd": {},
+          "mdi-pse": {},
+          "policy": {}
+        },
+        "device-type": "Network Connectivity Device",
+        "inventory": {}
+      },
+      "port": {
+        "description": "isl_to_peer_core_switch",
+        "mtu": 9216,
+        "name": "swp47s1",
+        "pmd-autoneg": {
+          "advertised": {},
+          "autoneg": {}
+        },
+        "ttl": 120,
+        "type": "ifname"
+      }
+    }
+  },
+  "state": "enabled"
+}

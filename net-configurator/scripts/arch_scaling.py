@@ -45,28 +45,76 @@ class ScalingTier:
 # Each arch's list MUST be ordered ascending by max_su. The single-tier
 # max for an arch is the last tier's max_su.
 ARCH_SCALING = {
+    "2-4-1-NA": [
+        # ERA-00017-001 v02, Tables 16/17, pp. 18-19. N/S pair only, no E/W (ADR-0150).
+        ScalingTier(min_su=1, max_su=3, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=2,
+                    notes="N/S pair only (no E/W fabric)"),
+        ScalingTier(min_su=4, max_su=6, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=3,
+                    notes="3rd OOB switch added (SU4: DPU BMC cables; ERA-00017 says 2)"),
+        ScalingTier(min_su=7, max_su=8, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=4,
+                    notes="4th OOB switch added"),
+    ],
+    "2-2-1-NA": [
+        # ERA-00017-001 v02, Tables 21/22, pp. 24-25. N/S pair only, no E/W (ADR-0150).
+        ScalingTier(min_su=1, max_su=3, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=2,
+                    notes="N/S pair only (no E/W fabric)"),
+        ScalingTier(min_su=4, max_su=6, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=3,
+                    notes="3rd OOB switch added (SU4: DPU BMC cables; ERA-00017 says 2)"),
+        ScalingTier(min_su=7, max_su=8, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=4,
+                    notes="4th OOB switch added"),
+    ],
+    "2-8-1-NA": [
+        # ERA-00017-001 v02, Tables 23/24, pp. 26-27. N/S pair only, no E/W (ADR-0150).
+        ScalingTier(min_su=1, max_su=3, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=2,
+                    notes="N/S pair only (no E/W fabric)"),
+        ScalingTier(min_su=4, max_su=6, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=3,
+                    notes="3rd OOB switch added (SU4: DPU BMC cables; ERA-00017 says 2)"),
+        ScalingTier(min_su=7, max_su=8, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=4,
+                    notes="4th OOB switch added"),
+    ],
     "2-4-3-200": [
         # ERA-00008-001 v04, Tables 10/11. Collapsed E/W+N/S design.
-        ScalingTier(min_su=1, max_su=4, core_or_csl_leaves=2,
+        ScalingTier(min_su=1, max_su=3, core_or_csl_leaves=2,
                     gsl_leaves_per_plane=None, oob_switches=2,
                     notes="Collapsed (E/W+N/S in one fabric)"),
-        ScalingTier(min_su=5, max_su=6, core_or_csl_leaves=2,
+        ScalingTier(min_su=4, max_su=6, core_or_csl_leaves=2,
                     gsl_leaves_per_plane=None, oob_switches=3,
-                    notes="3rd OOB switch added"),
+                    notes="3rd OOB switch added (SU4: DPU BMC cables)"),
         ScalingTier(min_su=7, max_su=8, core_or_csl_leaves=2,
                     gsl_leaves_per_plane=None, oob_switches=4,
                     notes="4th OOB switch added; ISL ports active"),
+    ],
+    "2-2-3-400": [
+        # ERA-00017-001 v02, Tables 19/20, p. 22. Collapsed E/W+N/S, as 2-4-3-200.
+        ScalingTier(min_su=1, max_su=3, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=2,
+                    notes="Collapsed (E/W+N/S in one fabric)"),
+        ScalingTier(min_su=4, max_su=6, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=3,
+                    notes="3rd OOB switch added (SU4: DPU BMC cables; ERA-00017 says 2)"),
+        ScalingTier(min_su=7, max_su=8, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=None, oob_switches=4,
+                    notes="4th OOB switch added"),
     ],
     "2-8-5-200": [
         # ERA-00016-001 v04, Tables 13/14.
         # SU1-SU5 are converged/collapsed; SU6-SU8 remain single-tier but
         # split into a dedicated E/W GSL pair and a dedicated N/S CSL pair.
-        ScalingTier(min_su=1, max_su=4, core_or_csl_leaves=2,
+        ScalingTier(min_su=1, max_su=3, core_or_csl_leaves=2,
                     gsl_leaves_per_plane=None, oob_switches=2,
                     notes="Converged collapsed core"),
-        ScalingTier(min_su=5, max_su=5, core_or_csl_leaves=2,
+        ScalingTier(min_su=4, max_su=5, core_or_csl_leaves=2,
                     gsl_leaves_per_plane=None, oob_switches=3,
-                    notes="Converged collapsed core; 3rd OOB switch at 17-20 nodes"),
+                    notes="Converged collapsed core; 3rd OOB switch from SU4 (DPU BMC cables)"),
         ScalingTier(min_su=6, max_su=6, core_or_csl_leaves=2,
                     gsl_leaves_per_plane=2, oob_switches=3,
                     notes="Split single-tier: CSL N/S pair + GSL plane-1 E/W pair"),
@@ -96,8 +144,9 @@ ARCH_SCALING = {
                     gsl_leaves_per_plane=None, oob_switches=2,
                     notes="Converged collapsed core"),
         ScalingTier(min_su=4, max_su=4, core_or_csl_leaves=2,
-                    gsl_leaves_per_plane=2, oob_switches=2,
-                    notes="Dedicated E/W and N/S leaf pairs; no spine tier (SU 4 only)"),
+                    gsl_leaves_per_plane=2, oob_switches=3,
+                    notes="Dedicated E/W and N/S leaf pairs; no spine tier (SU 4 only); "
+                          "3rd OOB switch for DPU BMC cables"),
     ],
     "2-8-9-800": [
         # ERA-00011-001 v04, Tables 8/10. Dual-plane.
@@ -110,16 +159,24 @@ ARCH_SCALING = {
         # past SU=2 in practice requires either rebalancing the ISL
         # allocation or adding more GSL leaves. The validator's
         # tier-mismatch warning surfaces this gap to operators.
-        ScalingTier(min_su=1, max_su=4, core_or_csl_leaves=2,
+        ScalingTier(min_su=1, max_su=3, core_or_csl_leaves=2,
                     gsl_leaves_per_plane=2, oob_switches=2,
                     notes="Dual-plane, 2 leaves per plane, no spine"),
+        ScalingTier(min_su=4, max_su=4, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=2, oob_switches=3,
+                    notes="Dual-plane, 2 leaves per plane, no spine; "
+                          "3rd OOB switch for DPU BMC cables"),
     ],
     "2-8-9-400-SP": [
-        # ERA-00011-001 v04, Tables 9/10. Single-plane variant promoted to
-        # a first-class architecture; topology matches 2-8-9-800 single-plane.
-        ScalingTier(min_su=1, max_su=4, core_or_csl_leaves=2,
+        # ERA-00011-001 v04, Tables 9/10. The retired 2-8-9-800 single-plane
+        # selector is now the first-class 2-8-9-400-SP architecture.
+        ScalingTier(min_su=1, max_su=3, core_or_csl_leaves=2,
                     gsl_leaves_per_plane=2, oob_switches=2,
                     notes="Single-plane, 2 E/W leaves + 2 N/S leaves, no spine"),
+        ScalingTier(min_su=4, max_su=4, core_or_csl_leaves=2,
+                    gsl_leaves_per_plane=2, oob_switches=3,
+                    notes="Single-plane, 2 E/W leaves + 2 N/S leaves, no spine; "
+                          "3rd OOB switch for DPU BMC cables"),
     ],
 }
 
@@ -165,6 +222,10 @@ def is_supported_single_tier(arch: str, su_count: int) -> bool:
 # generator models (scripts/models/) aren't present — i.e. in the public
 # distribution. Matches the "largescale" column in docs/ARCH_SUPPORT_MATRIX.md.
 MAX_SUPPORTED_SU = {
+    '2-2-1-NA': 8,
+    '2-4-1-NA': 8,
+    '2-8-1-NA': 8,
+    '2-2-3-400': 8,
     '2-4-3-200': 8,
     '2-8-5-200': 8,
     '2-4-5-400': 8,
@@ -210,20 +271,25 @@ ARCH_MULTI_TIER_ONLY = {
 # test_oob_by_su_matches_generator_models` keeps it from drifting. Where a
 # single-tier ScalingTier exists it agrees with this table; this table
 # additionally covers the multi-tier SU counts the shipped largescale
-# workbooks use.
+# workbooks use. SU4 (and 2-8-9-800 SU6) carry one more switch than the ERA
+# tables: the per-server DPU BMC cable (ADR-0112) needs the access ports.
 OOB_SWITCHES_BY_SU: Dict[str, Dict[int, int]] = {
-    '2-4-3-200': {1: 2, 2: 2, 3: 2, 4: 2, 5: 3, 6: 3, 7: 4, 8: 4},
-    '2-8-5-200': {1: 2, 2: 2, 3: 2, 4: 2, 5: 3, 6: 3, 7: 4, 8: 4},
+    '2-2-3-400': {1: 2, 2: 2, 3: 2, 4: 3, 5: 3, 6: 3, 7: 4, 8: 4},
+    '2-4-3-200': {1: 2, 2: 2, 3: 2, 4: 3, 5: 3, 6: 3, 7: 4, 8: 4},
+    '2-8-5-200': {1: 2, 2: 2, 3: 2, 4: 3, 5: 3, 6: 3, 7: 4, 8: 4},
     '2-8-9-400': {1: 2, 2: 2, 3: 3, 4: 4, 6: 6, 8: 8, 12: 12, 16: 16},
-    '2-8-5-400': {1: 2, 2: 2, 3: 2, 4: 2, 5: 3, 6: 3, 7: 4, 8: 4},
+    '2-8-5-400': {1: 2, 2: 2, 3: 2, 4: 3, 5: 3, 6: 3, 7: 4, 8: 4},
     # 2 rack-OOB per SU + 2 external-management (ERA-00012-001 v02).
     '2-4-5-800': {1: 4, 2: 6, 3: 8, 4: 10, 5: 12, 6: 14, 7: 16, 8: 18},
-    '2-8-9-800': {1: 2, 2: 2, 3: 2, 4: 2, 5: 3, 6: 3, 7: 4, 8: 4,
+    '2-8-9-800': {1: 2, 2: 2, 3: 2, 4: 3, 5: 3, 6: 4, 7: 4, 8: 4,
                   12: 6, 16: 8, 24: 12, 32: 16},
-    '2-8-9-400-SP': {1: 2, 2: 2, 3: 2, 4: 2, 5: 3, 6: 3, 7: 4, 8: 4,
+    '2-8-9-400-SP': {1: 2, 2: 2, 3: 2, 4: 3, 5: 3, 6: 3, 7: 4, 8: 4,
                      12: 6, 16: 8, 24: 12, 32: 16},
 }
 OOB_SWITCHES_BY_SU['2-4-5-400'] = OOB_SWITCHES_BY_SU['2-8-5-200']  # depopulated twin
+# ERA-00017 NA archs (ADR-0150): 3 at SU4 is the ADR-0112 deviation (source says 2).
+for _na in ('2-2-1-NA', '2-4-1-NA', '2-8-1-NA'):
+    OOB_SWITCHES_BY_SU[_na] = {1: 2, 2: 2, 3: 2, 4: 3, 5: 3, 6: 3, 7: 4, 8: 4}
 
 
 def expected_oob_switches(arch: str, su_count: int) -> Optional[Tuple[int, str]]:

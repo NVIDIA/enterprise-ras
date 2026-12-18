@@ -94,13 +94,30 @@
              NOTHING: src_inband_iface and src_inband_ip both resolved empty, every
              ping was skipped, and the matrix reported '7 no data collected' with no
              error anywhere. #}
-          {% set src_role = (devices.get(item, {}) or {}).get('role', '') %}
-          {% set src_is_compute = (src_role == 'compute') if src_role
-                                  else (item.startswith('su-') or item.startswith('node-') or item.startswith('gpu-')) %}
-          {# Support prefixes: support-* (legacy) + bcm-/slurm-/k8s-* (2-8-9-800 control plane) #}
-          {% set src_is_support = (src_role in ['support', 'k8s', 'bcme']) if src_role
-                                  else (item.startswith('support') or item.startswith('bcm-') or item.startswith('slurm-') or item.startswith('k8s-')) %}
-          {% set src_is_storage = (src_role == 'storage') if src_role else item.startswith('storage') %}
+          {# One role test for source and destination alike. Name prefixes:
+             su-/node-/gpu-* compute; support-* + bcm-/slurm-/k8s-* (2-8-9-800
+             control plane) support; storage-* storage. #}
+          {% macro _role_class(name, devs) %}
+            {%- set r = (devs.get(name, {}) or {}).get('role', '') %}
+            {%- if r %}{{ 'storage' if r == 'storage' else ('support' if r in ['support', 'k8s', 'bcme'] else ('compute' if r == 'compute' else 'other')) }}
+            {%- elif name.startswith('storage') %}storage
+            {%- elif name.startswith('support') or name.startswith('bcm-') or name.startswith('slurm-') or name.startswith('k8s-') %}support
+            {%- elif name.startswith('su-') or name.startswith('node-') or name.startswith('gpu-') %}compute
+            {%- else %}other
+            {%- endif %}
+          {%- endmacro %}
+          {% set src_class = _role_class(item, devices) | trim %}
+          {% set src_is_compute = src_class == 'compute' %}
+          {% set src_is_support = src_class == 'support' %}
+          {% set src_is_storage = src_class == 'storage' %}
+          {# A host's VRF is the VRF of its role's VLAN (ERA-218): compute ->
+             CPU, support -> Support, storage -> Storage. Support may sit in a
+             different VRF from CPU, so it never inherits cpu_vrf. #}
+          {% set _cpu_vrf = common.get('cpu_vrf', 'INBAND') %}
+          {% set _support_vrf = common.get('support_vrf', _cpu_vrf) %}
+          {% set _storage_vrf = common.get('storage_vrf', 'STORAGE') %}
+          {% set _vrf_of = {'support': _support_vrf, 'storage': _storage_vrf} %}
+          {% set src_vrf = _vrf_of.get(src_class, _cpu_vrf) %}
           {% set src_inband_iface = 'bond0' if src_is_compute else ('bond0.' ~ common.support_vlan if src_is_support else ('bond0.' ~ common.storage_vlan if (src_is_storage and common.storage_vlan is defined) else '')) %}
           {% set src_inband_ip = (src_dev.get('bond_ip', '') if src_is_compute else src_dev.get('bond_ip1', '')) | regex_replace('/.*', '') %}
           {# GPU IPs: dual-plane uses gpu_interfaces (list of {iface,plane,ip}); single-plane uses gpu_ips list #}
@@ -113,7 +130,31 @@
           R=/tmp/ping-matrix-results.txt
           # Warm-up ARP cache (discard) then measure. Suppresses spurious
           # first-ping failures from ARP/bond/STP convergence.
-          _p() { ping -c 1 -W 3 "$1" -I "$2" >/dev/null 2>&1 || ping -c 2 -W 5 "$1" -I "$2" >/dev/null 2>&1; }
+          # _ping succeeds on a reply. It fails with _F=FAIL only when ping ran
+          # and reported loss (rc 1 and its statistics line); any other outcome
+          # (bind/route error, no ping, no statistics) is _F=ERROR, so a probe
+          # that never ran is never read as CROSS-VRF isolation. Every call
+          # leaves a PROBE line (command, rc, statistics or error line, verdict).
+          _ping() {
+            local o r l s='' n='' x='' v; o=$(ping "$@" 2>&1); r=$?
+            while IFS= read -r l; do
+              case "$l" in [0-9]*' packets transmitted, '*) s=$l ;; esac
+              [ -n "$l" ] && n=$l
+            done <<< "$o"
+            if [ -n "$s" ]; then x=${s#* packets transmitted, }; x=${x%% *}; fi
+            case "$r:$x" in
+              0:|0:0|0:*[!0-9]*) v=ERROR ;;
+              0:*) v=PASS ;;
+              1:0) v=FAIL ;;
+              *) v=ERROR ;;
+            esac
+            [ $v = ERROR ] && [ -z "$s" ] && s=$n
+            s=${s:-no output}; s=${s//|//}; s=${s//$'\r'/}
+            echo "PROBE|ping $*|rc=$r|$s|$v" >> $R
+            [ $v = PASS ] && return 0
+            _F=$v; return 1
+          }
+          _p() { _ping -c 1 -W 3 "$1" -I "$2" || _ping -c 2 -W 5 "$1" -I "$2"; }
           # Expected-isolation probe. A CROSS-VRF target is SUPPOSED to be
           # unreachable, so _p spends its full 3s+5s budget proving the
           # thing we already expect — 128 of them on a support node, ~17
@@ -121,7 +162,7 @@
           # never once been collected in time. What we actually test here
           # is "isolation still holds", and a leak answers immediately, so
           # one short probe catches it just as well.
-          _px() { ping -c 1 -W 1 "$1" -I "$2" >/dev/null 2>&1; }
+          _px() { _ping -c 1 -W 1 "$1" -I "$2"; }
           # Wait for L3 convergence before running the matrix. EVPN-MH +
           # BGP underlay + bridge MAC learning can take 60-90s to settle
           # after the sim reaches LOADED. Without this gate, ARP to the
@@ -140,7 +181,14 @@
             done
             return 1
           }
-          {% set _wait_gw = common.get("cpu_gateway") or common.get("support_gateway") %}
+          {# Wait on the gateway of the source's own role; else on any
+             CPU/support/storage gateway in the source's VRF. #}
+          {% set _wait = namespace(gw=common.get('storage_gateway') if src_is_storage
+                                   else (common.get('support_gateway') if src_is_support else common.get('cpu_gateway'))) %}
+          {% for _gw_key, _gw_vrf in [('cpu_gateway', _cpu_vrf), ('support_gateway', _support_vrf), ('storage_gateway', _storage_vrf)] %}
+          {% if not _wait.gw and common.get(_gw_key) and _gw_vrf == src_vrf %}{% set _wait.gw = common[_gw_key] %}{% endif %}
+          {% endfor %}
+          {% set _wait_gw = _wait.gw %}
           {% if _wait_gw and src_inband_ip %}
           _wait_gateway {{ _wait_gw }} {{ src_inband_ip }} || true
           {% endif %}
@@ -149,9 +197,8 @@
           {% for dst in server_groups %}
           {% if dst != item %}
           {% set dst_dev = devices.get(dst, {}) %}
-          {% set dst_role = (dst_dev or {}).get('role', '') %}
-          {% set dst_is_compute = (dst_role == 'compute') if dst_role
-                                  else (dst.startswith('su-') or dst.startswith('node-') or dst.startswith('gpu-')) %}
+          {% set dst_class = _role_class(dst, devices) | trim %}
+          {% set dst_is_compute = dst_class == 'compute' %}
           {% set dst_inband_ip = (dst_dev.get('bond_ip', '') if dst_is_compute else dst_dev.get('bond_ip1', '')) | regex_replace('/.*', '') %}
           {% set _dst_gpu_ifaces = dst_dev.get('gpu_interfaces', []) %}
           {% set first_dst_gpu = (_dst_gpu_ifaces[0].ip | regex_replace('/.*', '')) if _dst_gpu_ifaces | length > 0
@@ -165,12 +212,10 @@
              not a real network issue. On legacy archs where Storage is
              merged into INBAND, the VRFs match and we keep the INBAND
              label so a same-VRF unreach surfaces as a real failure. #}
-          {% set dst_is_storage = (dst_role == 'storage') if dst_role else dst.startswith('storage') %}
-          {% set _src_vrf = (common.get('storage_vrf', 'STORAGE') if src_is_storage else common.get('cpu_vrf', 'INBAND')) %}
-          {% set _dst_vrf = (common.get('storage_vrf', 'STORAGE') if dst_is_storage else common.get('cpu_vrf', 'INBAND')) %}
-          {% set _l3_tag = 'CROSS-VRF' if (_src_vrf and _dst_vrf and _src_vrf != _dst_vrf) else 'INBAND' %}
+          {% set _dst_vrf = _vrf_of.get(dst_class, _cpu_vrf) %}
+          {% set _l3_tag = 'CROSS-VRF' if (src_vrf and _dst_vrf and src_vrf != _dst_vrf) else 'INBAND' %}
           {% set _probe = '_px' if _l3_tag == 'CROSS-VRF' else '_p' %}
-          {{ _probe }} {{ dst_inband_ip }} {{ src_inband_ip }} && echo "PASS|{{ src_inband_iface }}({{ src_inband_ip }})|{{ dst }}|{{ dst_inband_ip }}|{{ _l3_tag }}" >> $R || echo "FAIL|{{ src_inband_iface }}({{ src_inband_ip }})|{{ dst }}|{{ dst_inband_ip }}|{{ _l3_tag }}" >> $R
+          {{ _probe }} {{ dst_inband_ip }} {{ src_inband_ip }} && echo "PASS|{{ src_inband_iface }}({{ src_inband_ip }})|{{ dst }}|{{ dst_inband_ip }}|{{ _l3_tag }}" >> $R || echo "$_F|{{ src_inband_iface }}({{ src_inband_ip }})|{{ dst }}|{{ dst_inband_ip }}|{{ _l3_tag }}" >> $R
           {% endif %}
           {# GPU pings — plane-aware. Dual-plane archs have gpu_interfaces[0]
              on plane1 and gpu_interfaces[1] on plane2 (the parser
@@ -190,27 +235,31 @@
           {% if _sp1.plane == _dp1.plane %}
           _p {{ _dp1.ip | regex_replace('/.*', '') }} {{ _sp1.ip | regex_replace('/.*', '') }} &&
             echo "PASS|{{ _sp1.iface }}({{ _sp1.ip | regex_replace('/.*', '') }})|{{ dst }}-gpu|{{ _dp1.ip | regex_replace('/.*', '') }}|GPU-{{ _sp1.plane }}" >> $R ||
-            echo "FAIL|{{ _sp1.iface }}({{ _sp1.ip | regex_replace('/.*', '') }})|{{ dst }}-gpu|{{ _dp1.ip | regex_replace('/.*', '') }}|GPU-{{ _sp1.plane }}" >> $R
+            echo "$_F|{{ _sp1.iface }}({{ _sp1.ip | regex_replace('/.*', '') }})|{{ dst }}-gpu|{{ _dp1.ip | regex_replace('/.*', '') }}|GPU-{{ _sp1.plane }}" >> $R
           {% endif %}
           {% if _sp2.plane == _dp2.plane %}
           _p {{ _dp2.ip | regex_replace('/.*', '') }} {{ _sp2.ip | regex_replace('/.*', '') }} &&
             echo "PASS|{{ _sp2.iface }}({{ _sp2.ip | regex_replace('/.*', '') }})|{{ dst }}-gpu|{{ _dp2.ip | regex_replace('/.*', '') }}|GPU-{{ _sp2.plane }}" >> $R ||
-            echo "FAIL|{{ _sp2.iface }}({{ _sp2.ip | regex_replace('/.*', '') }})|{{ dst }}-gpu|{{ _dp2.ip | regex_replace('/.*', '') }}|GPU-{{ _sp2.plane }}" >> $R
+            echo "$_F|{{ _sp2.iface }}({{ _sp2.ip | regex_replace('/.*', '') }})|{{ dst }}-gpu|{{ _dp2.ip | regex_replace('/.*', '') }}|GPU-{{ _sp2.plane }}" >> $R
           {% endif %}
           {% elif dst_is_compute and src_is_compute and src_gpu_iface and src_gpu_ip and first_dst_gpu %}
-          _p {{ first_dst_gpu }} {{ src_gpu_ip }} && echo "PASS|{{ src_gpu_iface }}({{ src_gpu_ip }})|{{ dst }}-gpu|{{ first_dst_gpu }}|GPU" >> $R || echo "FAIL|{{ src_gpu_iface }}({{ src_gpu_ip }})|{{ dst }}-gpu|{{ first_dst_gpu }}|GPU" >> $R
+          _p {{ first_dst_gpu }} {{ src_gpu_ip }} && echo "PASS|{{ src_gpu_iface }}({{ src_gpu_ip }})|{{ dst }}-gpu|{{ first_dst_gpu }}|GPU" >> $R || echo "$_F|{{ src_gpu_iface }}({{ src_gpu_ip }})|{{ dst }}-gpu|{{ first_dst_gpu }}|GPU" >> $R
           {% elif dst_is_compute and not src_is_compute and src_inband_iface and src_inband_ip and first_dst_gpu %}
-          _px {{ first_dst_gpu }} {{ src_inband_ip }} && echo "PASS|{{ src_inband_iface }}({{ src_inband_ip }})|{{ dst }}-gpu|{{ first_dst_gpu }}|CROSS-VRF" >> $R || echo "FAIL|{{ src_inband_iface }}({{ src_inband_ip }})|{{ dst }}-gpu|{{ first_dst_gpu }}|CROSS-VRF" >> $R
+          _px {{ first_dst_gpu }} {{ src_inband_ip }} && echo "PASS|{{ src_inband_iface }}({{ src_inband_ip }})|{{ dst }}-gpu|{{ first_dst_gpu }}|CROSS-VRF" >> $R || echo "$_F|{{ src_inband_iface }}({{ src_inband_ip }})|{{ dst }}-gpu|{{ first_dst_gpu }}|CROSS-VRF" >> $R
           {% endif %}
           {% endif %}
           {% endfor %}
           {% if src_inband_iface and src_inband_ip %}
-          {% if common.cpu_gateway is defined %}
-          _p {{ common.cpu_gateway }} {{ src_inband_ip }} && echo "PASS|{{ src_inband_iface }}({{ src_inband_ip }})|cpu-gw|{{ common.cpu_gateway }}|INBAND-gw" >> $R || echo "FAIL|{{ src_inband_iface }}({{ src_inband_ip }})|cpu-gw|{{ common.cpu_gateway }}|INBAND-gw" >> $R
+          {# CPU/support gateways live in the CPU/support VLANs' VRF. From a
+             source in a different VRF, the probe is an isolation check
+             (CROSS-VRF: a PASS is a leak), not a reachability check. #}
+          {% for _gw_name, _gw_key, _gw_vrf in [('cpu-gw', 'cpu_gateway', _cpu_vrf),
+                                               ('support-gw', 'support_gateway', _support_vrf)] %}
+          {% if common[_gw_key] is defined %}
+          {% set _gw_tag = 'CROSS-VRF' if (src_vrf and _gw_vrf and src_vrf != _gw_vrf) else 'INBAND-gw' %}
+          {{ '_px' if _gw_tag == 'CROSS-VRF' else '_p' }} {{ common[_gw_key] }} {{ src_inband_ip }} && echo "PASS|{{ src_inband_iface }}({{ src_inband_ip }})|{{ _gw_name }}|{{ common[_gw_key] }}|{{ _gw_tag }}" >> $R || echo "$_F|{{ src_inband_iface }}({{ src_inband_ip }})|{{ _gw_name }}|{{ common[_gw_key] }}|{{ _gw_tag }}" >> $R
           {% endif %}
-          {% if common.support_gateway is defined %}
-          _p {{ common.support_gateway }} {{ src_inband_ip }} && echo "PASS|{{ src_inband_iface }}({{ src_inband_ip }})|support-gw|{{ common.support_gateway }}|INBAND-gw" >> $R || echo "FAIL|{{ src_inband_iface }}({{ src_inband_ip }})|support-gw|{{ common.support_gateway }}|INBAND-gw" >> $R
-          {% endif %}
+          {% endfor %}
           {# storage_gateway test: source must be a storage host (i.e., have
              a storage-vlan iface on bond0.<storage_vlan>). Pinging
              storage_gateway from a compute/support host's INBAND iface was
@@ -222,7 +271,7 @@
              first-class (dedicated_gpu archs). Retagged STORAGE-gw so the
              classification is honest about which plane the ping is in. #}
           {% if common.storage_gateway is defined and src_is_storage %}
-          _p {{ common.storage_gateway }} {{ src_inband_ip }} && echo "PASS|{{ src_inband_iface }}({{ src_inband_ip }})|storage-gw|{{ common.storage_gateway }}|STORAGE-gw" >> $R || echo "FAIL|{{ src_inband_iface }}({{ src_inband_ip }})|storage-gw|{{ common.storage_gateway }}|STORAGE-gw" >> $R
+          _p {{ common.storage_gateway }} {{ src_inband_ip }} && echo "PASS|{{ src_inband_iface }}({{ src_inband_ip }})|storage-gw|{{ common.storage_gateway }}|STORAGE-gw" >> $R || echo "$_F|{{ src_inband_iface }}({{ src_inband_ip }})|storage-gw|{{ common.storage_gateway }}|STORAGE-gw" >> $R
           {% endif %}
           {% endif %}
           {# GPU gateway — driven by the gateway the parser already resolved
@@ -242,12 +291,12 @@
           {% if src_is_compute and _sp1.gateway is defined and _sp2.gateway is defined %}
           _p {{ _sp1.gateway }} {{ _sp1.ip | regex_replace('/.*', '') }} &&
             echo "PASS|{{ _sp1.iface }}({{ _sp1.ip | regex_replace('/.*', '') }})|gpu-gw-{{ _sp1.plane }}|{{ _sp1.gateway }}|GPU-gw-{{ _sp1.plane }}" >> $R ||
-            echo "FAIL|{{ _sp1.iface }}({{ _sp1.ip | regex_replace('/.*', '') }})|gpu-gw-{{ _sp1.plane }}|{{ _sp1.gateway }}|GPU-gw-{{ _sp1.plane }}" >> $R
+            echo "$_F|{{ _sp1.iface }}({{ _sp1.ip | regex_replace('/.*', '') }})|gpu-gw-{{ _sp1.plane }}|{{ _sp1.gateway }}|GPU-gw-{{ _sp1.plane }}" >> $R
           _p {{ _sp2.gateway }} {{ _sp2.ip | regex_replace('/.*', '') }} &&
             echo "PASS|{{ _sp2.iface }}({{ _sp2.ip | regex_replace('/.*', '') }})|gpu-gw-{{ _sp2.plane }}|{{ _sp2.gateway }}|GPU-gw-{{ _sp2.plane }}" >> $R ||
-            echo "FAIL|{{ _sp2.iface }}({{ _sp2.ip | regex_replace('/.*', '') }})|gpu-gw-{{ _sp2.plane }}|{{ _sp2.gateway }}|GPU-gw-{{ _sp2.plane }}" >> $R
+            echo "$_F|{{ _sp2.iface }}({{ _sp2.ip | regex_replace('/.*', '') }})|gpu-gw-{{ _sp2.plane }}|{{ _sp2.gateway }}|GPU-gw-{{ _sp2.plane }}" >> $R
           {% elif src_is_compute and src_gpu_iface and src_gpu_ip and common.gpu_gateway is defined %}
-          _p {{ common.gpu_gateway }} {{ src_gpu_ip }} && echo "PASS|{{ src_gpu_iface }}({{ src_gpu_ip }})|gpu-gw|{{ common.gpu_gateway }}|GPU-gw" >> $R || echo "FAIL|{{ src_gpu_iface }}({{ src_gpu_ip }})|gpu-gw|{{ common.gpu_gateway }}|GPU-gw" >> $R
+          _p {{ common.gpu_gateway }} {{ src_gpu_ip }} && echo "PASS|{{ src_gpu_iface }}({{ src_gpu_ip }})|gpu-gw|{{ common.gpu_gateway }}|GPU-gw" >> $R || echo "$_F|{{ src_gpu_iface }}({{ src_gpu_ip }})|gpu-gw|{{ common.gpu_gateway }}|GPU-gw" >> $R
           {% endif %}
           echo "DONE {{ pm_run_token }}" >> $R
         cmd: |
@@ -376,7 +425,7 @@
           else
             echo "$CONTENT" | while IFS= read -r line; do
               case "$line" in
-                PASS\|*|FAIL\|*) echo "FROM:$NAME|$line" ;;
+                PASS\|*|FAIL\|*|ERROR\|*|PROBE\|*) echo "FROM:$NAME|$line" ;;
               esac
             done
           fi
@@ -396,7 +445,8 @@
 
     # Line formats: COLLECT|<name>|FETCHFAIL|<why>, COLLECT|<name>|NODATA|<why>,
     # FROM:<name>|STATUS|SRC_IFACE(IP)|TARGET|TARGET_IP|VRF
-    # Unexpected = a same-VRF FAIL, or a CROSS-VRF PASS (VRF leak).
+    # Unexpected = a same-VRF FAIL, a CROSS-VRF PASS (VRF leak), or any ERROR
+    # (the probe did not complete, so it proves neither reach nor isolation).
     - name: Tally collection outcomes
       set_fact:
         pm_fetchfail: >-
@@ -413,7 +463,9 @@
               | select('match', '^FROM:[^|]+[|]FAIL[|]')
               | reject('search', '[|]CROSS-VRF$') | list)
              + (collect_results.stdout_lines | default([])
-              | select('match', '^FROM:[^|]+[|]PASS[|].*[|]CROSS-VRF$') | list) }}
+              | select('match', '^FROM:[^|]+[|]PASS[|].*[|]CROSS-VRF$') | list)
+             + (collect_results.stdout_lines | default([])
+              | select('match', '^FROM:[^|]+[|]ERROR[|]') | list) }}
 
     - name: Tally servers that did not report
       set_fact:
@@ -424,6 +476,9 @@
       copy:
         dest: "/tmp/ping-matrix-report.txt"
         content: |
+          {% set _cv = common.get('cpu_vrf', 'INBAND') -%}
+          {% set _sv = common.get('support_vrf', _cv) -%}
+          {% set _tv = common.get('storage_vrf', 'STORAGE') -%}
           ╔══════════════════════════════════════════════════════════════════════╗
           ║               ERA Server Ping Matrix Report                          ║
           ╚══════════════════════════════════════════════════════════════════════╝
@@ -432,9 +487,9 @@
           Servers tested: {{ server_groups | length }}
 
           VRF ROUTING DOMAINS:
-            INBAND: Compute (VLAN {{ common.cpu_vlan | default('n/a') }}), Support (VLAN {{ common.support_vlan | default('n/a') }}){% if common.storage_vlan is defined %}, Storage (VLAN {{ common.storage_vlan }}){% endif %} — all can cross-ping
+            Compute (VLAN {{ common.cpu_vlan | default('n/a') }}) {{ _cv }}, Support (VLAN {{ common.support_vlan | default('n/a') }}) {{ _sv }}{% if common.storage_vlan is defined %}, Storage (VLAN {{ common.storage_vlan }}) {{ _tv }}{% endif %} — same VRF can cross-ping
             GPU:    Compute GPU interfaces (VLAN {{ common.get('gpu_vlan', common.get('gpu_plane0_vlan', common.get('gpu_plane1_vlan', 900))) }}) — isolated, only GPU ↔ GPU
-            CROSS-VRF pings (INBAND → GPU) are expected to FAIL
+            CROSS-VRF pings (between VRFs, e.g. INBAND → GPU) are expected to FAIL
             If a cross-VRF ping PASSES, that indicates a VRF leak (isolation broken)
 
           ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -445,7 +500,7 @@
           {% for server in server_groups %}
           {%   set nodata_line = all_lines | select('match', 'COLLECT\\|' ~ server ~ '\\|NODATA') | list %}
           {%   set fetchfail_line = all_lines | select('match', 'COLLECT\\|' ~ server ~ '\\|FETCHFAIL') | list %}
-          {%   set result_lines = all_lines | select('match', '^FROM:' ~ server ~ '\\|') | list %}
+          {%   set result_lines = all_lines | select('match', '^FROM:' ~ server ~ '\\|(PASS|FAIL|ERROR)\\|') | list %}
           {%   if fetchfail_line | length > 0 %}
           {%     set ns.nodata = ns.nodata + 1 %}
           ⚠️  {{ server }}  — results could not be fetched from the jump ({{ fetchfail_line[0].split('|')[3] | default('') }}) — harness failure, not a data-plane result
@@ -475,6 +530,11 @@
           {%         set ns.expected_fail = ns.expected_fail + 1 %}
           {%         set server_expected.n = server_expected.n + 1 %}
           {%         set _ = server_details.append('   ⏭️  ' ~ src_iface ~ ' → ' ~ to_name ~ ' (' ~ to_ip ~ ') [' ~ vrf ~ '] isolated (expected)') %}
+          {%       elif status == 'ERROR' %}
+          {%         set ns.fail_count = ns.fail_count + 1 %}
+          {%         set server_fail.n = server_fail.n + 1 %}
+          {%         set _ = server_details.append('   ❌ ' ~ src_iface ~ ' → ' ~ to_name ~ ' (' ~ to_ip ~ ') [' ~ vrf ~ '] probe did not complete — no data') %}
+          {%         set _ = failed_list.append(server ~ ': ' ~ src_iface ~ ' → ' ~ to_name ~ ' (' ~ to_ip ~ ') [' ~ vrf ~ '] PROBE ERROR') %}
           {%       elif status == 'PASS' %}
           {%         set ns.pass_count = ns.pass_count + 1 %}
           {%         set server_pass.n = server_pass.n + 1 %}
@@ -500,7 +560,7 @@
           ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
           {% if ns.fail_count > 0 %}
 
-          UNEXPECTED FAILURES (same VRF — should be reachable):
+          UNEXPECTED RESULTS (same-VRF failure, VRF leak, or probe that did not complete):
           {% for f in failed_list %}
             ❌ {{ f }}
           {% endfor %}
@@ -529,7 +589,7 @@
           Format: FROM_SERVER | STATUS | SOURCE_IFACE(SOURCE_IP) | TARGET | TARGET_IP | VRF
 
           {% for line in all_lines %}
-          {%   if line.startswith('FROM:') or ('COLLECT' in line and ('NODATA' in line or 'FETCHFAIL' in line)) %}
+          {%   if (line.startswith('FROM:') and '|PROBE|' not in line) or ('COLLECT' in line and ('NODATA' in line or 'FETCHFAIL' in line)) %}
           {{ line }}
           {%   endif %}
           {% endfor %}
@@ -539,6 +599,24 @@
       fetch:
         src: /tmp/ping-matrix-report.txt
         dest: "{{ local_report }}"
+        flat: yes
+
+    # Every ping each server ran, beside the report: the evidence behind each
+    # PASS/FAIL/ERROR verdict (ERA-218).
+    - name: Write the per-probe log
+      copy:
+        dest: /tmp/ping-matrix-probes.txt
+        content: |
+          Format: FROM:<server>|PROBE|<ping command>|rc=<rc>|<statistics or error line>|<PASS reply, FAIL loss, ERROR did not complete>
+          {% for line in collect_results.stdout_lines | default([]) if '|PROBE|' in line %}
+          {{ line }}
+          {% endfor %}
+        mode: '0644'
+
+    - name: Fetch the per-probe log to local machine
+      fetch:
+        src: /tmp/ping-matrix-probes.txt
+        dest: "{{ local_report | dirname }}/ping-matrix-probes.txt"
         flat: yes
 
     # A server whose results were never fetched is not evidence of anything.

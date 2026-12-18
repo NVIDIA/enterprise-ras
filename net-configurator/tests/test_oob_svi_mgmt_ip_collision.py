@@ -17,6 +17,8 @@ switch SVIs are GENERATED. A gate blind to half the addresses on the plane
 reads as a pass, which is why this shipped since at least v6.
 """
 import sys
+
+import pytest
 from pathlib import Path
 
 SCRIPTS = Path(__file__).parent.parent / "scripts"
@@ -176,3 +178,82 @@ def test_multi_subnet_still_catches_a_real_collision():
         {'name': 'intruder', 'function': 'Support', 'ip': '192.168.200.2', 'row': 60}]
     errs = _run(nodes).errors
     assert any('192.168.200.2' in e for e in errs), errs
+
+
+# --- inactive OOB rows (!353 review finding 1) ------------------------------
+# The generator allocates SVIs to Active, non-Air-documentary OOB rows only
+# (get_oob_nodes_for_inventory). A Disabled or Air-only row between two active
+# switches must not take an SVI in the validator either, or every later switch
+# is attributed the wrong address.
+
+_INACTIVE = pytest.mark.parametrize(
+    "inactive", [{'enabled': False}, {'is_air_documentary': True}],
+    ids=["disabled", "air-only"])
+
+
+def _with_inactive_middle_row(inactive, *extra):
+    nodes = _oob_switch_nodes(3)
+    nodes[1].update(inactive)
+    return nodes + list(extra)
+
+
+@_INACTIVE
+def test_inactive_middle_oob_row_does_not_shift_svi_owner(inactive):
+    """oob-switch-03 is the 2nd active switch, so its generated SVI is .3."""
+    nodes = _with_inactive_middle_row(
+        inactive, {'name': 'intruder', 'function': 'Support',
+                   'ip': '192.168.200.3', 'row': 99})
+    r = ValidationResult()
+    validate_oob_mgmt_ip_collisions(nodes, r, settings={'oob_uplink_mode': 'l3'},
+                                    oob_subnets=[SUBNET])
+    hits = [e for e in r.errors if '192.168.200.3' in e]
+    assert hits, r.errors
+    assert all('oob-switch-03' in e and 'oob-switch-02' not in e for e in hits), hits
+
+
+@_INACTIVE
+def test_inactive_middle_oob_row_claims_no_svi(inactive):
+    """Only two SVIs are generated (.2, .3); a host on .4 is not a collision."""
+    nodes = _with_inactive_middle_row(
+        inactive, {'name': 'host', 'function': 'Support',
+                   'ip': '192.168.200.4', 'row': 99})
+    r = ValidationResult()
+    validate_oob_mgmt_ip_collisions(nodes, r, settings={'oob_uplink_mode': 'l3'},
+                                    oob_subnets=[SUBNET])
+    assert not r.errors, r.errors
+
+
+_ONE_VLAN = [{'id': '200', 'vrf': 'OOB', 'subnet': SUBNET}]
+
+
+def _inactive_middle_row_with_oob_in(inactive, extra):
+    """oob-switch-02 is inactive but carries an explicit OOB in of .2."""
+    nodes = _with_inactive_middle_row(inactive, extra)
+    nodes[1]['oob_svi'] = '192.168.200.2'
+    return nodes
+
+
+@_INACTIVE
+def test_inactive_row_oob_in_does_not_shift_generated_svis(inactive):
+    """The generator ignores the inactive row's OOB in: -01 is .2, -03 is .3."""
+    nodes = _inactive_middle_row_with_oob_in(
+        inactive, {'name': 'host', 'function': 'Support',
+                   'ip': '192.168.200.4', 'row': 99})
+    r = ValidationResult()
+    validate_oob_mgmt_ip_collisions(nodes, r, settings={'oob_uplink_mode': 'l3'},
+                                    oob_subnets=[SUBNET], parsed_vlans=_ONE_VLAN)
+    assert not r.errors, r.errors
+
+
+@_INACTIVE
+def test_inactive_row_oob_in_claims_no_address(inactive):
+    """A host on .2 collides with oob-switch-01's generated SVI, not oob-switch-02."""
+    nodes = _inactive_middle_row_with_oob_in(
+        inactive, {'name': 'intruder', 'function': 'Support',
+                   'ip': '192.168.200.2', 'row': 99})
+    r = ValidationResult()
+    validate_oob_mgmt_ip_collisions(nodes, r, settings={'oob_uplink_mode': 'l3'},
+                                    oob_subnets=[SUBNET], parsed_vlans=_ONE_VLAN)
+    hits = [e for e in r.errors if '192.168.200.2' in e]
+    assert hits, r.errors
+    assert all('oob-switch-01' in e and 'oob-switch-02' not in e for e in hits), hits

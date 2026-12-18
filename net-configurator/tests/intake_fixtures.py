@@ -15,7 +15,7 @@ WIREMAP_HEADERS = [
     "Interface Type (Z)", "Port (Z)", "Transceiver (Z)", "Port Side (Z)",
     "Cable Split (Z)",
     "Network Profile", "Cable Length (m)", "Cable Type", "Cable SKU",
-    "Display in Air",
+    "Display in Air", "Port Disabled",
 ]
 
 

@@ -1,0 +1,97 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# ERA-254: run from setup-ztp-server.yml's rescue when the ztp-server role
+# fails. Puts back the switch configs, switch password, dnsmasq and nginx files,
+# ztp.sh, authorized keys, dashboard and resolv.conf that main.yml snapshotted
+# before it stopped dnsmasq (removing those that did not exist; unchanged files
+# are left alone and a file that cannot be restored is reported), and restores
+# dnsmasq's, nginx's and systemd-resolved's enabled and active states, so
+# switches keep ZTP'ing from the last working set. dnsmasq is stopped before any
+# file is put back, and restarted only when it was serving before and its own
+# files and everything switches fetch (configs, ztp.sh, authorized_keys) were
+# put back.
+
+- name: Restore the previous provisioning set (ERA-254)
+  shell: |
+    p=/var/lib/era-ztp/previous
+    [ -f "$p/complete" ] || { echo "no snapshot: the role failed before it changed the served set"; exit 0; }
+    # A started candidate must not keep serving while its files are replaced.
+    dstop=""
+    systemctl stop dnsmasq || dstop=1
+    # Each file is restored on its own and unchanged ones are left alone; a
+    # failure is reported and does not stop the rest or the service recovery.
+    fbad=""
+    { mkdir -p /var/www/ztp/configs &&
+      find /var/www/ztp/configs -maxdepth 1 -type f \( -name '*-config.sh' -o -name switch-password \) -delete &&
+      cp -a "$p/configs/." /var/www/ztp/configs/; } || fbad="$fbad /var/www/ztp/configs"
+    while read -r f; do
+      s="$p/files$f"
+      if [ -L "$s" ] && [ -L "$f" ] && [ "$(readlink "$s")" = "$(readlink "$f")" ]; then continue; fi
+      if [ -f "$s" ] && [ ! -L "$s" ] && [ -f "$f" ] && [ ! -L "$f" ] && cmp -s "$s" "$f" &&
+         [ "$(stat -c %a:%u:%g "$s")" = "$(stat -c %a:%u:%g "$f")" ]; then continue; fi
+      if [ ! -e "$s" ] && [ ! -L "$s" ] && [ ! -e "$f" ] && [ ! -L "$f" ]; then continue; fi
+      chattr -i "$f" 2>/dev/null || true
+      if [ -e "$s" ] || [ -L "$s" ]; then
+        { rm -f "$f" && mkdir -p "$(dirname "$f")" && cp -a "$s" "$f"; } || fbad="$fbad $f"
+      else
+        rm -f "$f" || fbad="$fbad $f"
+      fi
+    done < "$p/paths"
+    # Each service is recovered on its own; one failure must not stop the rest.
+    bad=""
+    for s in dnsmasq nginx; do
+      if [ -f "$p/$s-was-enabled" ]; then systemctl enable "$s" || bad="$bad enable-$s"
+      else systemctl disable "$s" || bad="$bad disable-$s"; fi
+    done
+    if [ -f "$p/nginx-was-active" ]; then systemctl restart nginx || bad="$bad restart-nginx"
+    else systemctl stop nginx || bad="$bad stop-nginx"; fi
+    if [ -f "$p/systemd-resolved-was-enabled" ]; then systemctl enable systemd-resolved || bad="$bad enable-systemd-resolved"; fi
+    if [ -f "$p/systemd-resolved-was-active" ]; then systemctl start systemd-resolved || bad="$bad start-systemd-resolved"; fi
+    dinc=""
+    case "$fbad" in */etc/dnsmasq*|*/var/www/ztp/configs*|*/var/www/ztp/scripts/ztp.sh*|*/var/www/ztp/authorized_keys*) dinc=1;; esac
+    # A failed stop is retried when no restart will replace the running daemon.
+    if [ -n "$dstop" ] && { [ ! -f "$p/dnsmasq-was-active" ] || [ -n "$dinc" ]; }; then
+      systemctl stop dnsmasq && dstop=late
+    fi
+    echo restored
+    [ -z "$fbad" ] || echo "file restoration failed:$fbad"
+    [ -z "$dinc" ] || echo "dnsmasq set incomplete"
+    [ -z "$bad" ] || echo "service recovery failed:$bad"
+    case "$dstop" in 1) echo "dnsmasq stop failed";; late) echo "dnsmasq stopped after the restore";; esac
+  register: _restore
+  # Only the snapshot this run took (main.yml registers it); an older one from
+  # an earlier, successful run is never put back.
+  when: _ztp_snapshot is defined and _ztp_snapshot is succeeded
+
+- name: Check whether dnsmasq was serving before the failed run
+  stat:
+    path: /var/lib/era-ztp/previous/dnsmasq-was-active
+  register: _dnsmasq_was_active
+
+- name: Restart dnsmasq on the previous set
+  systemd:
+    name: dnsmasq
+    state: restarted
+  when: >-
+    'restored' in (_restore.stdout | default('')) and _dnsmasq_was_active.stat.exists
+    and 'dnsmasq set incomplete' not in (_restore.stdout | default(''))
+  register: _dnsmasq_restart
+  ignore_errors: true
+
+- name: Report the failed ZTP server setup
+  fail:
+    msg: >-
+      ZTP server setup failed at "{{ ansible_failed_task.name | default('unknown task') }}".
+      {% set _out = _restore.stdout | default('') %}{% set _rs = _dnsmasq_restart | default({}) %}{% set _restarted = _rs is succeeded and _rs is not skipped %}{% set _stopfail = 'dnsmasq stop failed' in _out %}
+      {% if 'restored' not in _out %}It failed before the served switch configs and dnsmasq files changed; they were left as they were.
+      {% else %}{% if 'file restoration failed' in _out %}The previous provisioning set was only partly put back: {{ _restore.stdout_lines | select('match', 'file restoration failed') | first }}.
+      {% else %}The previous provisioning set (switch configs, dnsmasq and nginx files, ztp.sh, authorized keys, dashboard, resolv.conf) was put back.
+      {% endif %}{% if 'service recovery failed' in _out %}{{ _restore.stdout_lines | select('match', 'service recovery failed') | first }}.
+      {% elif not _stopfail and _rs is not failed %}nginx, systemd-resolved and the enabled states were put back.
+      {% endif %}{% if _restarted %}{{ 'Stopping dnsmasq before the restore failed; it was restarted on the previous set afterwards.' if _stopfail else 'dnsmasq was restarted on the previous set.' }}
+      {% elif _rs is failed %}Restarting dnsmasq on the previous set failed{{ ', and stopping it before the restore had failed too, so it may still be serving the rejected settings' if _stopfail else '' }}.
+      {% elif _stopfail %}Stopping dnsmasq failed, so it may still be serving the rejected settings.
+      {% else %}{{ 'Stopping dnsmasq before the restore failed; it was stopped after the restore. ' if 'dnsmasq stopped after the restore' in _out else '' }}{{ 'dnsmasq was left stopped because the files it points switches to are not all the previous set.' if 'dnsmasq set incomplete' in _out else 'dnsmasq was left stopped, as it was before the run.' }}
+      {% endif %}{% endif %}Fix the error above and re-run.

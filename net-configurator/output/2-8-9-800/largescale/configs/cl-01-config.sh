@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
 # NVUE CLI Configuration for cl-01
-# Generated: 2026-09-18T13:11:32Z
+# Generated: 2026-12-14T14:34:57Z
 # Format: NVUE CLI commands (Simplified with Pure Jinja2)
 
 #============================================================================
@@ -302,15 +302,15 @@ nv set router policy prefix-list ERA_PREFIXES rule 10 match 172.16.176.0/21 max-
 nv set router policy prefix-list ERA_PREFIXES rule 20 action permit
 nv set router policy prefix-list ERA_PREFIXES rule 20 match 172.16.176.0/24 max-prefix-len 32
 nv set router policy prefix-list ERA_PREFIXES rule 30 action permit
-nv set router policy prefix-list ERA_PREFIXES rule 30 match 192.168.200.0/24 max-prefix-len 32
+nv set router policy prefix-list ERA_PREFIXES rule 30 match 192.168.200.0/22 max-prefix-len 32
 nv set router policy prefix-list OOB_HOSTS rule 10 action permit
-nv set router policy prefix-list OOB_HOSTS rule 10 match 192.168.200.0/24 max-prefix-len 32
+nv set router policy prefix-list OOB_HOSTS rule 10 match 192.168.200.0/22 max-prefix-len 32
 nv set router policy prefix-list LOCAL_OOB_LOOPBACK rule 10 action permit
 nv set router policy prefix-list LOCAL_OOB_LOOPBACK rule 10 match 172.16.176.151/32 max-prefix-len 32
 nv set router policy prefix-list OOB_LOCAL_IF rule 10 action permit
 nv set router policy prefix-list OOB_LOCAL_IF rule 10 match 172.16.176.151/32 max-prefix-len 32
 nv set router policy prefix-list OOB_PREFIXES rule 10 action permit
-nv set router policy prefix-list OOB_PREFIXES rule 10 match 192.168.200.0/24 max-prefix-len 32
+nv set router policy prefix-list OOB_PREFIXES rule 10 match 192.168.200.0/22 max-prefix-len 32
 nv set router policy prefix-list OOB_PREFIXES rule 20 action permit
 nv set router policy prefix-list OOB_PREFIXES rule 20 match 172.16.176.151/32 max-prefix-len 32
 nv set router policy prefix-list VTEP_PREFIXES rule 5 action permit
@@ -397,6 +397,7 @@ nv set vrf EXIT loopback ip address 172.16.176.183/32
 nv set vrf EXIT router bgp address-family ipv4-unicast state enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast redistribute connected state enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast route-export to-evpn state enabled
+nv set vrf EXIT router bgp address-family ipv4-unicast route-export to-evpn skip-evpn-imported enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast route-import from-vrf state enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast route-import from-vrf list INBAND
 nv set vrf EXIT router bgp address-family ipv4-unicast route-import from-vrf list OOB
@@ -457,6 +458,7 @@ nv set vrf INBAND loopback ip address 172.16.176.167/32
 nv set vrf INBAND router bgp address-family ipv4-unicast state enabled
 nv set vrf INBAND router bgp address-family ipv4-unicast redistribute connected state enabled
 nv set vrf INBAND router bgp address-family ipv4-unicast route-export to-evpn state enabled
+nv set vrf INBAND router bgp address-family ipv4-unicast route-export to-evpn skip-evpn-imported enabled
 nv set vrf INBAND router bgp address-family ipv4-unicast route-import from-vrf state enabled
 nv set vrf INBAND router bgp address-family ipv4-unicast route-import from-vrf list EXIT
 nv set vrf INBAND router bgp address-family ipv4-unicast route-import from-vrf route-map INBAND_FILTER
@@ -480,6 +482,7 @@ nv set vrf OOB loopback ip address 172.16.176.151/32
 nv set vrf OOB router bgp address-family ipv4-unicast state enabled
 nv set vrf OOB router bgp address-family ipv4-unicast redistribute connected state enabled
 nv set vrf OOB router bgp address-family ipv4-unicast route-export to-evpn state enabled
+nv set vrf OOB router bgp address-family ipv4-unicast route-export to-evpn skip-evpn-imported enabled
 nv set vrf OOB router bgp address-family ipv4-unicast route-import from-vrf state enabled
 nv set vrf OOB router bgp address-family ipv4-unicast route-import from-vrf list EXIT
 nv set vrf OOB router bgp address-family ipv4-unicast route-import from-vrf route-map OOB_FILTER
@@ -773,6 +776,9 @@ nv set system message pre-login '###############################################
 nv set system message post-login '####################################################################
 #       You are successfully logged in to: cl-01 - site: largescale / arch: 2-8-9-800
 ####################################################################'
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
 nv set system ssh-server state enabled
 nv set system telemetry state enabled
 nv set system telemetry histogram counter bin-min-boundary 3552

@@ -42,8 +42,8 @@ matched case-insensitively; unknown headers are warned and ignored.
 
 | Switch | Default | OOB | INBAND | EXIT | GPU | STORAGE | ASN |
 |---|---|---|---|---|---|---|---|
-| core-01 | 172.16.176.11/32 | 172.16.176.151/32 | 172.16.176.167/32 | 172.16.176.183/32 | 192.168.110.5/32 | 172.16.176.199/32 | 4260394788 |
-| core-02 | 172.16.176.12/32 | 172.16.176.152/32 | 172.16.176.168/32 | 172.16.176.184/32 | 192.168.110.6/32 | 172.16.176.200/32 | 4260394788 |
+| core-01 | 172.16.176.11/32 | 172.16.176.151/32 | 172.16.176.167/32 | 172.16.176.183/32 | 172.16.176.215/32 | 172.16.176.199/32 | 4260394788 |
+| core-02 | 172.16.176.12/32 | 172.16.176.152/32 | 172.16.176.168/32 | 172.16.176.184/32 | 172.16.176.216/32 | 172.16.176.200/32 | 4260394788 |
 | gsl-plane1-01 | 10.1.1.1/32 | | | | 10.1.1.21/32 | | 4260395888 |
 | gsl-plane1-02 | 10.1.1.2/32 | | | | 10.1.1.22/32 | | 4260395888 |
 | gsl-plane2-01 | 10.2.1.1/32 | | | | 10.2.1.21/32 | | 4260396888 |
@@ -65,26 +65,54 @@ blank — see [Computed defaults](#computed-defaults--block-map).
 
 ## Computed defaults — block map
 
-Where a cell is blank, the parser allocates from a **declared block** whose
-capacity is checked. Each role and each VRF owns a contiguous range, so a
-series can never grow into its neighbour; outgrowing a block raises a
-parse-time error naming the block rather than silently issuing a duplicate
-/32. Both tables live in `scripts/excel_parser.py`.
+Each role and each VRF owns a range of `loopback_base`'s /24. The map below is
+what the tool generates: the shipped workbooks pin every value in it, and the
+committed output under `output/` uses it unchanged
+(`tests/test_declared_loopback_map_matches_output.py` checks the committed
+output against this table).
 
-**N/S fabric**, within `Settings.loopback_base`'s /24 (`VRF_LOOPBACK_BLOCKS`,
-`n` = switch index):
+The per-VRF blocks at `.151` and above are **declared blocks** whose capacity
+is checked: a series can never grow into its neighbour, and outgrowing a block
+raises an error naming the block rather than silently issuing a duplicate /32.
+The spine and OOB-switch bands are fixed offsets with no capacity check of
+their own; the duplicate-loopback guard in `scripts/excel_parser.py` refuses to
+generate a fabric in which two switches share an address.
+
+**N/S fabric**, within `Settings.loopback_base`'s /24 (`n` = the switch's
+1-based position in the parser's list of switches of its role, e.g.
+`spine_idx` for `cs`, not a number read from its hostname):
 
 | Range | Contents |
 |---|---|
-| `.11 - .60` | N/S leaf switch loopbacks |
-| `.61 - .100` | N/S spine switch loopbacks |
-| `.101 - .150` | OOB switch loopbacks |
-| `.151 - .166` | OOB VRF loopback — `.150 + n` |
-| `.167 - .182` | INBAND VRF loopback — `.166 + n` |
-| `.183 - .198` | EXIT VRF loopback — `.182 + n` |
-| `.199 - .214` | STORAGE VRF loopback — `.198 + n` |
-| `.215 - .230` | GPU VRF loopback — `.214 + n` |
+| `.11 - .60` | N/S leaf (`core` / `csl` / `cl`) switch loopback — `.10 + n` |
+| `.61 - .70` | N/S spine (`cs`) switch loopback — `.60 + n` |
+| `.71 - .100` | N/S spine OOB VRF column — `.70 + n` (written to the workbook; `cs` renders no OOB VRF) |
+| `.101 - .120` | OOB switch loopback — `.100 + n` |
+| `.121 - .150` | OOB switch OOB VRF loopback — `.120 + n` |
+| `.151 - .166` | N/S leaf OOB VRF loopback — `.150 + n` |
+| `.167 - .182` | N/S leaf INBAND VRF loopback — `.166 + n` |
+| `.183 - .198` | N/S leaf EXIT VRF loopback — `.182 + n` |
+| `.199 - .214` | N/S leaf STORAGE VRF loopback — `.198 + n` |
+| `.215 - .230` | N/S leaf GPU VRF loopback — `.214 + n` |
 | `.231 - .254` | spare |
+
+The `.151 - .230` VRF blocks (`VRF_LOOPBACK_BLOCKS` in
+`scripts/loopback_allocation.py`) are indexed by N/S leaf number, so they never
+apply to OOB switches: an OOB switch keeps its OOB VRF loopback in its own band.
+
+> **OOB-switch capacity is 20.** `.100 + n` reaches `.121`, `oob-switch-01`'s
+> OOB VRF loopback, at the 21st OOB switch, and generation then refuses with a
+> duplicate-loopback error. The largest shipped fabric (`2-4-5-800`
+> `largescale`, SU8) has 18 OOB switches, so two more fit before that: the 19th
+> and 20th. A fabric with 21 or more OOB switches needs the OOB-switch bands
+> re-spaced, which renumbers shipped output (ADR-0118).
+
+> **Blank cells for spines and OOB switches.** When their cells are blank, the
+> parser's own fallback in `scripts/excel_parser.py` uses older offsets that
+> are not on this map: `.20 + n` for a `cs` spine, and `.30 + n` / `.40 + n`
+> for an OOB switch's loopback and OOB VRF loopback. Shipped workbooks pin those
+> cells, so shipped output never uses that fallback. Fill them in if you
+> build a workbook by hand.
 
 The GPU row applies to switches that actually run the GPU VRF on the N/S
 fabric — the cores of a collapsed or converged arch. A `csl` in a dedicated-GPU

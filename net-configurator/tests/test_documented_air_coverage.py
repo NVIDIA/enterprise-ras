@@ -16,6 +16,8 @@ pytestmark = pytest.mark.internal_only(
     'internal-docs/validation-evidence/2026-10-09-fullscale-air-closeout',
 )
 EVIDENCE = REPO / 'internal-docs/validation-evidence/2026-10-09-fullscale-air-closeout/results.json'
+# ERA-00017 archs (ADR-0150, ERA-212): not in the 2026-10-09 campaign above.
+NOT_AIR_RUN = {'2-2-1-NA', '2-4-1-NA', '2-8-1-NA', '2-2-3-400'}
 ARCHS = sorted(p.name for p in (ROOT / 'input').iterdir() if (p / 'default').is_dir())
 
 
@@ -36,6 +38,9 @@ def test_documented_resources_match_topologies_and_air(arch):
                     sum(n['memory'] for n in nodes.values()) // 1024)
         assert tuple(map(int, re.findall(r'\d+', row[index]))) == expected
         assert 'GiB' in row[index]
+        if arch in NOT_AIR_RUN:
+            assert not any(c['arch'] == arch for c in cells), f'{arch} has Air evidence now'
+            continue
         cell = next(c for c in cells if (c['arch'], c['scale'], c['mode']) == (arch, site, 'noztp'))
         assert (cell['nodes'], cell['resources']['cpu'], cell['resources']['memory'] // 1024) == expected
 
@@ -66,11 +71,14 @@ def test_air_modes_and_rail_coverage_match_passed_campaign():
     assert all(c['status'] == 'passed' for c in data['cells'])
     text = (ROOT / 'docs/ARCH_SUPPORT_MATRIX.md').read_text()
     rows = table_rows(text)
-    for name in ('Air deploy — NOZTP', 'Air deploy — ZTP', 'Switches-only deploy'):
+    # 2-2-3-400: one Air run, default (SU 5) NOZTP only (ERA-212).
+    for name, last in (('Air deploy — NOZTP', '✅ default (SU 5)'), ('Air deploy — ZTP', 'untested'),
+                       ('Switches-only deploy', 'untested')):
         row = next(r for r in rows if r[0].startswith(name))
-        assert row[1:] == ['✅'] * 7
+        assert row[1:] == ['✅'] * 7 + ['untested', last]
     row = next(r for r in rows if r[0].startswith('Shipped GPU VLAN mode'))
-    assert row[1:] == ['✅ per_rail'] * 4 + ['✅ per_rail_per_plane'] * 2 + ['✅ per_rail']
+    assert row[1:] == (['✅ per_rail'] * 4 + ['✅ per_rail_per_plane'] * 2
+                       + ['✅ per_rail', '—', '✅ per_rail, default (SU 5), NOZTP'])
 
 
 @pytest.mark.parametrize('relative', [

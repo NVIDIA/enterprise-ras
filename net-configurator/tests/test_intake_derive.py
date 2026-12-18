@@ -85,3 +85,39 @@ def test_gpu_planes_raises_on_empty_links_rather_than_guessing_one():
 def test_convergence_raises_on_empty_links_rather_than_guessing_full():
     with pytest.raises(DerivationError):
         derive_convergence([])
+
+
+# ── Function-declared roles win over hostnames (issue #112) ────────────────
+
+def _renamed_dedicated_links():
+    return [{"system_name_a": "leaf-11", "system_name_z": "spine-a"},
+            {"system_name_a": "leaf-21", "system_name_z": "spine-b"},
+            {"system_name_a": "su-01-node-01", "system_name_z": "leaf-11"}]
+
+
+_RENAMED_ROLES = {"leaf-11": "gl-plane1", "spine-a": "gs-plane1",
+                  "leaf-21": "gl-plane2", "spine-b": "gs-plane2"}
+
+
+def test_renamed_plane_leaves_count_planes_by_function():
+    from intake_derive import derive_gpu_planes
+    assert derive_gpu_planes(_renamed_dedicated_links(), _RENAMED_ROLES) == 2
+
+
+def test_renamed_plane_leaves_keep_dedicated_convergence_by_function():
+    from intake_derive import derive_convergence
+    assert derive_convergence(_renamed_dedicated_links(), _RENAMED_ROLES) == "dedicated_gpu"
+
+
+def test_function_overrides_plane_looking_hostname():
+    from intake_derive import derive_convergence, derive_gpu_planes
+    links = [{"system_name_a": "gl-plane1-01", "system_name_z": "core-01"}]
+    roles = {"gl-plane1-01": "core", "core-01": "core"}
+    assert derive_gpu_planes(links, roles) == 1
+    assert derive_convergence(links, roles) == "full"
+
+
+def test_names_without_roles_fall_back_to_hostname_pattern():
+    from intake_derive import derive_gpu_planes
+    links = [{"system_name_a": "gsl-plane1-01", "system_name_z": "gsl-plane2-01"}]
+    assert derive_gpu_planes(links, {}) == 2

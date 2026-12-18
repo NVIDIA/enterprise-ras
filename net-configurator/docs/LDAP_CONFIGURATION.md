@@ -155,6 +155,16 @@ nv set system aaa ldap server 192.168.200.252
 nv set system aaa ldap server 192.168.210.252 priority 2
 ```
 
+### How switches bind
+
+Switches bind **anonymously**, for directory lookup only (ADR-0168): no switch
+config sets `bind-dn` or `secret`, and each one runs `nv unset system aaa ldap
+bind-dn` and `nv unset system aaa ldap secret` to clear any left by an older
+deployment. Users still authenticate by binding with their own password. The
+directory must allow anonymous reads of the lookup attributes; the reference
+`slapd` deployed by this tool does. See `SECURITY.md` for what an anonymous
+lookup exposes on the OOB network.
+
 ### With LDAP Disabled
 
 ```bash

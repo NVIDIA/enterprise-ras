@@ -54,7 +54,7 @@ from _valid_archs import VALID_ARCHS as REGISTRY_ARCHS, load_valid_archs  # noqa
 # Literal-list assignment, e.g. VALID_ARCHS = ("a", "b") / {"a","b"} / [a b] (make)
 _PY_LITERAL = re.compile(r"^\s*VALID_ARCHS\s*=\s*[\(\{\[]([^)}\]]*)[\)\}\]]", re.M)
 _MK_LITERAL = re.compile(r"^VALID_ARCHS\s*:?=\s*(.+)$", re.M)
-_ARCH = re.compile(r"\d-\d+-\d+-\d+(?:-SP)?")
+_ARCH = re.compile(r"\d-\d+-\d+-(?:\d+(?:-SP)?|NA)")
 _IMPORT = re.compile(r"^from _valid_archs import .*\bVALID_ARCHS\b", re.M)
 
 

@@ -20,6 +20,7 @@ any Ansible-only filter (e.g. `extract`) would break both this test and the
 guard's ability to be unit-tested without running Ansible.
 """
 import ast
+import re
 import yaml
 import jinja2
 from pathlib import Path
@@ -222,3 +223,120 @@ def test_guard_absent_host_no_exception():
     server_groups = ["su-01-node-01", "su-01-node-ghost"]
     _, guard_passes, _ = _render_guard(devices, server_groups)
     assert guard_passes
+
+
+# ── Inference-only inventories (ADR-0150) ──────────────────────────────────────
+# An ERA-00017 `NA` arch has no E/W NIC, so its compute nodes hold no GPU
+# addresses by design. The starvation guard must not run there; a separate guard
+# asserts the opposite, and the fan-out probes those nodes as plain compute.
+
+NA_GUARD_NAME = "Fail when an inference-only compute node holds GPU addresses"
+NA_MAIN = NC / "output" / "2-4-1-NA" / "default" / "inventory" / "group_vars" / "all" / "main.yml"
+
+
+def _task(name):
+    plays = yaml.safe_load(PLAYBOOK.read_text())
+    return next(t for play in plays for t in (play.get("tasks") or []) if t.get("name") == name)
+
+
+def _when(task, **ctx):
+    conds = task.get("when", [])
+    conds = conds if isinstance(conds, list) else [conds]
+    env = jinja2.Environment()
+    return all(env.from_string("{{ (" + c + ") }}").render(**ctx) == "True" for c in conds)
+
+
+def _na_inventory():
+    main = yaml.safe_load(NA_MAIN.read_text())
+    devices = main["devices"]
+    return main, devices, [h for h, d in devices.items() if d.get("role") == "compute"]
+
+
+def _assert_passes(task, devices, server_groups):
+    env = jinja2.Environment()
+    counts = ast.literal_eval(env.from_string(task["vars"]["_gpu_counts"]).render(
+        devices=devices, server_groups=server_groups).strip())
+    return all(env.from_string("{{ (" + c + ") }}").render(_gpu_counts=counts) == "True"
+               for c in task["assert"]["that"])
+
+
+def test_committed_na_inventory_is_inference_only_with_zero_gpu_addresses():
+    main, devices, compute = _na_inventory()
+    assert main["inference_only_enabled"] is True
+    assert len(compute) == 20
+    assert _render_guard(devices, compute)[0] == [0] * 20
+
+
+def test_starvation_guard_runs_exactly_as_before_without_inference_only():
+    guard = _load_guard()
+    assert _when(guard)                                   # key absent: every shipped arch
+    assert _when(guard, inference_only_enabled=False)
+    assert not _when(guard, inference_only_enabled=True)
+
+
+def test_starvation_guard_would_reject_the_committed_na_inventory():
+    """Why the guard is gated: ungated, it fails every valid NA inventory."""
+    _, devices, compute = _na_inventory()
+    assert not _render_guard(devices, compute)[1]
+
+
+def test_inference_only_guard_runs_only_with_inference_only():
+    task = _task(NA_GUARD_NAME)
+    assert not _when(task)
+    assert not _when(task, inference_only_enabled=False)
+    assert _when(task, inference_only_enabled=True)
+    text = PLAYBOOK.read_text()
+    assert text.index(NA_GUARD_NAME) < text.index("srvv.XXXXXX")
+
+
+def test_inference_only_guard_passes_the_committed_na_inventory():
+    _, devices, compute = _na_inventory()
+    assert _assert_passes(_task(NA_GUARD_NAME), devices, compute)
+
+
+def test_inference_only_guard_rejects_a_gpu_address():
+    _, devices, compute = _na_inventory()
+    devices = dict(devices)
+    devices[compute[3]] = dict(devices[compute[3]], gpu_ips=["10.9.0.4/24"])
+    assert not _assert_passes(_task(NA_GUARD_NAME), devices, compute)
+
+
+def _fanout_roles(devices, server_groups, **extra):
+    task = _task("Validate all servers in parallel (fan-out of probe calls)")
+    env = jinja2.Environment()
+    env.filters["regex_replace"] = lambda s, pat, rep="": re.sub(pat, rep, str(s))
+    out = env.from_string(task["shell"]).render(
+        server_groups=server_groups, devices=devices,
+        groups={"nodes": list(server_groups)}, common={"cpu_gateway": "10.0.0.1"},
+        hostvars={h: {"ansible_host": "192.0.2.1"} for h in server_groups}, **extra)
+    return {line.split("'")[3]: line.split("'")[9] for line in out.splitlines()
+            if "server_validate_probe.sh '" in line}
+
+
+def test_fanout_probes_na_compute_nodes_as_compute():
+    _, devices, compute = _na_inventory()
+    roles = _fanout_roles(devices, compute, inference_only_enabled=True)
+    assert set(roles.values()) == {"compute"}, roles
+
+
+def test_fanout_still_labels_a_starved_node_without_inference_only():
+    devices = {"su-01-node-01": {"role": "compute", "gpu_interfaces": []},
+               "su-01-node-02": {"role": "compute", "gpu_ips": ["10.0.0.2/24"]}}
+    roles = _fanout_roles(devices, list(devices))
+    assert roles == {"su-01-node-01": "gpu-starved", "su-01-node-02": "gpu"}
+    assert _fanout_roles(devices, list(devices), inference_only_enabled=False) == roles
+
+
+def test_fanout_gives_every_na_compute_node_its_n_s_source_ip():
+    """The probe's SRC_IP is the node's bond_ip; empty means no N/S bond in Air."""
+    _, devices, compute = _na_inventory()
+    task = _task("Validate all servers in parallel (fan-out of probe calls)")
+    env = jinja2.Environment()
+    env.filters["regex_replace"] = lambda s, pat, rep="": re.sub(pat, rep, str(s))
+    out = env.from_string(task["shell"]).render(
+        server_groups=compute, devices=devices, groups={"nodes": compute},
+        common={"cpu_gateway": "10.0.0.1"}, inference_only_enabled=True,
+        hostvars={h: {"ansible_host": "192.0.2.1"} for h in compute})
+    src = {line.split("'")[3]: line.split("'")[5] for line in out.splitlines()
+           if "server_validate_probe.sh '" in line}
+    assert len(src) == 20 and all(src.values()), src

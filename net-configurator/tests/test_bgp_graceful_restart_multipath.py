@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """
 ERA-66 / ADR-0045: BGP graceful restart on every BGP-speaking role, and
-multipath (aspath-ignore + 128 eBGP paths) on every service VRF.
+multipath (aspath-ignore + an explicit eBGP path count) on every service VRF:
+128 on the SN5600-class roles, 64 on the SN2201 OOB switch (ERA-200).
 
 Two layers:
 
@@ -40,9 +41,14 @@ GR_LINES = (
 # carry it (core/csl and cs/gs spine); gl and oob keep aspath-ignore only.
 DEFAULT_VRF_128_ROLES = {"core", "spine"}
 
+# Service-VRF eBGP multipath width per role. The OOB switch is an SN2201
+# (Spectrum-1), which accepts 1-64 (ERA-200); every other role is SN5600-class.
+EBGP_PATHS_BY_ROLE = {"oob": 64}
+DEFAULT_EBGP_PATHS = 128
+
 # cust-net-edge-* is the customer-owned upstream peer used for local tests
 # (validate_excel.py `edge` class); it is not an ERA role and not in scope.
-SITES = ("default", "largescale")
+SITES = ("default", "largescale", "l2-storage")
 CONFIGS = sorted(p for site in SITES
                  for p in PROJECT_ROOT.glob(f"output/*/{site}/configs/*-config.sh")
                  if not p.name.startswith("cust-net-edge-"))
@@ -98,22 +104,50 @@ class TestCommittedConfigs:
             line = f"nv set vrf {vrf} router bgp path-selection multipath aspath-ignore enabled\n"
             assert text.count(line) == 1, f"{cfg.name}: VRF {vrf} missing aspath-ignore multipath"
 
-    def test_service_vrfs_have_128_ebgp_paths(self, cfg):
+    def test_service_vrfs_have_role_ebgp_paths(self, cfg):
         text = cfg.read_text()
+        role = _role(cfg)
+        width = EBGP_PATHS_BY_ROLE.get(role, DEFAULT_EBGP_PATHS)
         for vrf in _bgp_vrfs(text):
-            line = f"nv set vrf {vrf} router bgp address-family ipv4-unicast multipaths ebgp 128\n"
-            expected = 1 if (vrf != "default" or _role(cfg) in DEFAULT_VRF_128_ROLES) else 0
-            assert text.count(line) == expected, (
-                f"{cfg.name}: VRF {vrf} expected {expected} `multipaths ebgp 128` line(s)")
+            expected = 1 if (vrf != "default" or role in DEFAULT_VRF_128_ROLES) else 0
+            emitted = re.findall(
+                rf"^nv set vrf {re.escape(vrf)} router bgp address-family ipv4-unicast "
+                rf"multipaths ebgp (\d+)$", text, re.M)
+            assert emitted == [str(width)] * expected, (
+                f"{cfg.name}: VRF {vrf} expected {expected} `multipaths ebgp {width}` "
+                f"line(s), got {emitted}")
 
     def test_no_unsupported_settings_landed(self, cfg):
-        """ADR-0045 splits these out (aggregate-route → ERA-132, df-preference → ERA-70): no source supports them."""
+        """ADR-0045 splits out aggregate-route (ERA-132, undefined aggregate set).
+
+        ADR-0119 (ERA-70) keeps EVPN-MH df-preference at auto: no rendered
+        df-preference other than auto, and no uniform 50000.
+        """
         text = cfg.read_text()
-        assert "df-preference 50000" not in text
+        assert _non_auto_df_preference(text) == [], (
+            f"{cfg.name}: df-preference pinned, ADR-0119 keeps auto")
         assert "aggregate-route" not in text
 
 
-@pytest.mark.parametrize("site", SITES)
+_DF_PREFERENCE = re.compile(r"\bdf-preference\s+(\S+)")
+
+
+def _non_auto_df_preference(text):
+    """Every rendered df-preference value that is not `auto` (ADR-0119)."""
+    return [v for v in _DF_PREFERENCE.findall(text) if v != "auto"]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("", []),
+    ("nv set interface bond1 evpn multihoming segment df-preference auto\n", []),
+    ("nv set interface bond1 evpn multihoming segment df-preference 50000\n", ["50000"]),
+    ("nv set interface bond1 evpn multihoming segment df-preference 32767\n", ["32767"]),
+])
+def test_non_auto_df_preference_detects_a_pin(text, expected):
+    assert _non_auto_df_preference(text) == expected
+
+
+@pytest.mark.parametrize("site", ("default", "largescale"))  # l2-storage: 2-8-9-800 only
 def test_every_arch_and_role_is_covered(site):
     configs = [p for p in CONFIGS if p.parts[-3] == site]
     arches = {p.parts[-4] for p in configs}
@@ -161,7 +195,8 @@ class TestOOBTemplate:
         for line in GR_LINES:
             assert out.count(line) == 1
         assert "nv set vrf OOB router bgp path-selection multipath aspath-ignore enabled" in out
-        assert "nv set vrf OOB router bgp address-family ipv4-unicast multipaths ebgp 128" in out
+        assert "nv set vrf OOB router bgp address-family ipv4-unicast multipaths ebgp 64" in out
+        assert "nv set vrf OOB router bgp address-family ipv4-unicast multipaths ebgp 128" not in out
         # default VRF on OOB keeps aspath-ignore only (no production capture carries 128 there)
         assert "nv set vrf default router bgp path-selection multipath aspath-ignore enabled" in out
         assert "nv set vrf default router bgp address-family ipv4-unicast multipaths ebgp 128" not in out

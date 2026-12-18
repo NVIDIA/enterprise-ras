@@ -58,6 +58,8 @@ def _recorder(tmp_path):
 def test_renamed_nic_reaches_ztp_setup_through_switch_ztp_deploy(tmp_path, oob_mode):
     dst, inv, _ = _site(tmp_path, deploy_in_air=False, oob_mode=oob_mode)
     edited = _rename_first_nic(inv, REAL_NIC)
+    for hv in (inv / "host_vars").glob("*.yml"):  # the operator sets their own servers
+        hv.write_text(hv.read_text().replace("ansible_host: CHANGE_ME", "ansible_host: 192.0.2.10"))
     stub, record = _recorder(tmp_path)
     env = {**os.environ, "ERA_DEV_ALLOW_PLACEHOLDER_SECRETS": "1"}  # disposable test tree
     # A comment-only recipe line exits with whatever a BASH_ENV script returns.
@@ -67,7 +69,7 @@ def test_renamed_nic_reaches_ztp_setup_through_switch_ztp_deploy(tmp_path, oob_m
          f"ANSIBLE_PLAYBOOK={stub}"],
         cwd=dst, env=env, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
-    assert "STEP 3/6" in r.stdout, "the workflow must still regenerate the inventory"
+    assert "STEP 1/6: Generate Inventory" in r.stdout, "the workflow must still regenerate the inventory"
     received = json.loads(record.read_text())
     assert [i["name"] for i in received] == [i["name"] for i in edited], received
     assert received[0]["name"] == REAL_NIC

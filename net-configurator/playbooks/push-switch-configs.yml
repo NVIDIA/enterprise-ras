@@ -13,14 +13,11 @@
 #             change from switch_bootstrap_password (default: cumulus) to
 #             switch_ansible_password. Requires pexpect and sshpass on
 #             the controller. Probe and change run on localhost.
-#   Play 2 — Copy config script, run it (stage nv set), THEN stage
-#             `nv set system aaa user … password` LAST, then
-#             nv config apply --assume-yes --confirm.
-#             Generated CLI scripts set aaa user role/name and never
-#             password. Staging the password before the script is a
-#             no-op: later `nv set system aaa user` lines replace the
-#             user object and apply drops the Linux SSH password.
-#             ZTP already sets the password as the last nv set.
+#   Play 2 — Copy config script, run it (stage nv set), then stage
+#             `nv set system aaa user … password` LAST unless root's
+#             /etc/shadow already verifies switch_ansible_password
+#             (ADR-0078 D7d: NVUE refuses to re-stage the current
+#             password), then nv config apply --assume-yes --confirm.
 #             meta: reset_connection so Play 3 cannot reuse ControlPersist.
 #   Play 3 — New SSH auth with switch_ansible_password, then
 #             nv config apply --confirm-yes. If apply dropped the
@@ -48,11 +45,14 @@
 
   tasks:
     - name: Probe whether switch_ansible_password already works
+      # Password on stdin, exported inside this shell only (ADR-0145): an
+      # `environment:` value would sit in the argv of Ansible's `/bin/sh -c`.
       ansible.builtin.shell: >
+        IFS= read -r SSHPASS; export SSHPASS;
         sshpass -e ssh {{ _ssh_opts }}
         {{ _bootstrap_user }}@{{ ansible_host }} /bin/true
-      environment:
-        SSHPASS: "{{ _target_password }}"
+      args:
+        stdin: "{{ _target_password }}"
       delegate_to: localhost
       register: _target_login
       failed_when: false
@@ -80,11 +80,14 @@
       register: _pw_change
 
     - name: Confirm switch_ansible_password works
+      # Password on stdin, exported inside this shell only (ADR-0145): an
+      # `environment:` value would sit in the argv of Ansible's `/bin/sh -c`.
       ansible.builtin.shell: >
+        IFS= read -r SSHPASS; export SSHPASS;
         sshpass -e ssh {{ _ssh_opts }}
         {{ _bootstrap_user }}@{{ ansible_host }} /bin/true
-      environment:
-        SSHPASS: "{{ _target_password }}"
+      args:
+        stdin: "{{ _target_password }}"
       delegate_to: localhost
       register: _target_login_after
       failed_when: false
@@ -151,6 +154,31 @@
   gather_facts: false
   vars:
     config_output_dir: "../exported-configurations-cli"
+    # ADR-0078 D7d: exit 0 only if the user's /etc/shadow entry verifies the
+    # password read from stdin. The same program as air-deploy.py
+    # PASSWORD_VERIFY_PY and ztp.sh.j2 password_verifies (parity test).
+    _era_password_verify_py: |
+      import hmac, sys
+      user, path = sys.argv[1], sys.argv[2]
+      pw = sys.stdin.read()
+      try:
+          with open(path) as f:
+              rows = [ln.rstrip("\n").split(":") for ln in f]
+          stored = next(r[1] for r in rows if r[0] == user and len(r) > 1)
+      except (OSError, StopIteration):
+          sys.exit(2)
+      if not stored.startswith("$"):
+          sys.exit(1)
+      try:
+          import ctypes
+          lib = ctypes.CDLL("libcrypt.so.1")
+          lib.crypt.restype = ctypes.c_char_p
+          lib.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+          raw = lib.crypt(pw.encode(), stored.encode())
+      except OSError:
+          sys.exit(2)
+      got = raw.decode() if raw else ""
+      sys.exit(0 if hmac.compare_digest(got, stored) else 1)
 
   tasks:
     # The rendered script can carry secrets (the LDAP bind password when LDAP
@@ -170,8 +198,25 @@
             dest: "{{ _remote_config.path }}"
             mode: '0600'
 
+        # Deploy in Air (ERA-48, ip_assignment_mode dhcp): Cumulus VX has no
+        # sx_bfd, so deliver software BFD (offload disabled) to VX only (ADR-0170).
+        - name: Deliver software BFD to an Air (Cumulus VX) switch
+          ansible.builtin.replace:
+            path: "{{ _remote_config.path }}"
+            regexp: '^nv set router bfd offload enabled$'
+            replace: 'nv set router bfd offload disabled'
+          when: (ip_assignment_mode | default('')) == 'dhcp'
+
+        # A child bash under errexit stops at the first rejected command and
+        # fails this task (ADR-0138); `bash <file>` returned only the LAST
+        # command's status. The trap names the line, never the command.
         - name: Run the private copy of the config script
-          shell: bash {{ _remote_config.path | quote }}
+          ansible.builtin.command:
+            argv:
+              - bash
+              - -c
+              - 'set -e; trap ''echo "$0: line $LINENO: command exited $?; staging stopped" >&2'' ERR; . "$0"'
+              - "{{ _remote_config.path }}"
           changed_when: true
       always:
         - name: Remove config script from switch
@@ -180,13 +225,46 @@
             state: absent
           when: _remote_config.path is defined
 
-    # LAST nv set before apply. Must follow the generated script: that
-    # script sets `aaa user cumulus` role/name with no password, which
-    # replaces the user object and would drop Linux SSH on apply.
+    # ADR-0078 D7d: NVUE's password-history rule refuses to re-stage the
+    # current password, so a password that already verifies is not staged
+    # again; the generated config's `aaa user` lines keep it (measured on
+    # VX 5.18.3, M1). The password reaches the verifier on stdin, never argv.
+    # Any other result stages it exactly as before: 1 = does not verify,
+    # 2 = shadow or libcrypt unreadable, and a check that could not run at
+    # all (sudo refused, no python3), which fails before failed_when applies
+    # and is caught by the rescue.
+    - name: Check whether switch_ansible_password is already current
+      block:
+        - name: Verify switch_ansible_password against /etc/shadow
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - "{{ _era_password_verify_py }}"
+              - "{{ ansible_user | default('cumulus') }}"
+              - /etc/shadow
+            stdin: "{{ switch_ansible_password }}"
+            stdin_add_newline: false
+          become: true
+          register: _password_check
+          changed_when: false
+          failed_when: false
+          no_log: true
+      rescue:
+        - name: Treat a password check that could not run as not current
+          ansible.builtin.set_fact:
+            _password_check: {rc: 1}
+          no_log: true
+
+    # LAST nv set before apply, after the generated script, so one apply
+    # writes the config and a password that is not yet current. NVUE takes
+    # the password only as an argument, so it is in the switch's argv while
+    # this one `nv set` runs.
     - name: Stage switch password in NVUE
       ansible.builtin.shell: >
         nv set system aaa user {{ ansible_user | default('cumulus') }}
         password {{ switch_ansible_password | quote }}
+      when: _password_check.rc | default(1) != 0
       no_log: true
       changed_when: true
 
@@ -215,3 +293,31 @@
     - name: Show confirm output
       debug:
         msg: "{{ inventory_hostname }}: confirmed — {{ confirm_result.stdout | default('ok') }}"
+
+    # ERA-219: with LDAP in the mgmt VRF only nslcd@mgmt may serve NSS. A
+    # default-VRF nslcd.service takes the NSS socket and cannot reach LDAP.
+    # Leaves nslcd.service disabled and stopped, nslcd@mgmt enabled and running.
+    # Idempotent: a switch already in that state is unchanged.
+    - name: Serve NSS from nslcd@mgmt only when LDAP uses the mgmt VRF
+      shell: |
+        set -e
+        nslcd_changed=0
+        if systemctl is-enabled --quiet nslcd.service 2>/dev/null || systemctl is-active --quiet nslcd.service 2>/dev/null; then
+          systemctl disable --now nslcd.service
+          nslcd_changed=1
+        fi
+        if ! systemctl is-enabled --quiet nslcd@mgmt.service 2>/dev/null; then
+          systemctl enable nslcd@mgmt.service
+          nslcd_changed=1
+        fi
+        if [ "$nslcd_changed" = 1 ] || ! systemctl is-active --quiet nslcd@mgmt.service 2>/dev/null; then
+          systemctl restart nslcd@mgmt.service
+          nslcd_changed=1
+        fi
+        if [ "$nslcd_changed" = 1 ]; then echo nslcd-mgmt-only-changed; fi
+      become: true
+      register: _nslcd_mgmt_only
+      changed_when: "'nslcd-mgmt-only-changed' in _nslcd_mgmt_only.stdout"
+      when: >-
+        'nv set system aaa ldap vrf mgmt' in
+        lookup('file', '../exported-configurations-cli/' ~ hostname ~ '-config.sh').splitlines()

@@ -15,9 +15,13 @@ One of the most common issues when setting up the ZTP server is **wrong network 
 > `make import` writes a per-interface `ztp_interfaces` list (`name`, `ip`,
 > `network`, `gateway`, `dhcp_range_start`, `dhcp_range_end`,
 > `dnsmasq_listen`) into `group_vars/all/main.yml`, and `dnsmasq.conf.j2`
-> renders one `interface=` / `dhcp-range=interface:…` scope per entry. Fix
-> the interface name or range **inside the matching `ztp_interfaces` entry**;
-> the generator no longer emits `dnsmasq_interface` / `dhcp_range_start` /
+> renders one `interface=` per listening entry. Physical OOB entries can also
+> include `dhcp_extra_ranges`, a list of `start` and `end` address pairs.
+> Each pair adds a `dhcp-range=` on the same interface with the same gateway
+> and ZTP options. Check every range against site IPAM before deployment.
+> Fix the interface name or range **inside the matching `ztp_interfaces` entry**.
+>
+> The generator no longer emits `dnsmasq_interface` / `dhcp_range_start` /
 > `dhcp_range_end` / `dhcp_gateway` / `dhcp_lease_time`, and those keys are
 > ignored whenever `ztp_interfaces` is present. The rest of this page
 > (top-level keys) applies only to hand-written inventories that have no

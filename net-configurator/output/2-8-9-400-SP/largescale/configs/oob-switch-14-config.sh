@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
 # NVUE CLI Configuration for oob-switch-14
-# Generated: 2026-09-18T13:11:58Z
+# Generated: 2026-11-05T14:06:17Z
 # Format: NVUE CLI commands
 
 #============================================================================
@@ -39,8 +39,8 @@ nv set interface swp1-48,swp49,swp51 type swp
 #============================================================================
 # VLAN SVI
 #============================================================================
-nv set interface vlan200 ipv4 address 192.168.200.247/24
-nv set interface vlan200 ipv4 vrr address 192.168.200.1/24
+nv set interface vlan200 ipv4 address 192.168.203.249/22
+nv set interface vlan200 ipv4 vrr address 192.168.200.1/22
 nv set interface vlan200 ipv4 vrr state enabled
 nv set interface vlan200 ipv4 vrr vrr-state up
 nv set interface vlan200 vrf OOB
@@ -121,6 +121,9 @@ nv set system message pre-login '###############################################
 nv set system message post-login '####################################################################
 #       You are successfully logged in to: oob-switch-14 - site: largescale / arch: 2-8-9-400-SP
 ####################################################################'
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
 nv set system ssh-server state enabled
 nv set system date-time timezone Etc/Zulu
 nv set system wjh channel forwarding trigger l2
@@ -142,7 +145,7 @@ nv set vrf OOB router bgp address-family l2vpn-evpn state enabled
 nv set vrf OOB router bgp autonomous-system 4260394802
 nv set vrf OOB router bgp state enabled
 nv set vrf OOB router bgp path-selection multipath aspath-ignore enabled
-nv set vrf OOB router bgp address-family ipv4-unicast multipaths ebgp 128
+nv set vrf OOB router bgp address-family ipv4-unicast multipaths ebgp 64
 nv set vrf OOB router bgp router-id 172.16.176.134
 
 #============================================================================

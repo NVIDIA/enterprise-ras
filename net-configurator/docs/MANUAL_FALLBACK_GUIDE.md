@@ -158,13 +158,22 @@ Add instructions for all three nodes:
 Click **Start**. Wait for all nodes to show as **Running** (typically 2–3 minutes).
 
 The Node Instructions will execute automatically on boot:
-- `air-oob-switch` configures the VLAN bridge (~30 seconds)
+- `air-oob-switch` configures the VLAN bridge (~30 seconds, or about 3 minutes
+  when every retry is used). If boot networking is still busy, the whole bridge
+  transaction is retried, up to 6 attempts 20 s apart. The instruction exits
+  non-zero, and does not print `air-oob-bridge: OK`, unless every intended port is
+  in `br_default` with its intended PVID.
 - `oob-server-01` sets up gateway routing and NAT (~1 minute)
 - `dhcp-oob` configures networking and installs prerequisites (~2–3 minutes)
 
 ---
 
 ## Phase 3: Run Ansible from dhcp-oob
+
+> **Logs are sensitive.** Run the `make` targets as written, with no `-v`
+> flags, and leave `ANSIBLE_LOG_PATH` unset. Treat the terminal output on
+> dhcp-oob as sensitive, and delete any capture when you are done. See
+> [SECURITY.md → Ansible output and logs are sensitive](../SECURITY.md#ansible-output-and-logs-are-sensitive).
 
 ### 3.1 Access dhcp-oob
 
@@ -190,11 +199,11 @@ cd enterprise-ras/net-configurator
 ### 3.3 Set Up the Python Environment
 
 Air's dhcp-oob VM runs **Ubuntu 22.04**, which ships with **Python 3.10**.
-Our `requirements.txt` pins `ansible>=14.3.1`, which requires **Python 3.12+**.
+Our `requirements.txt` pins `ansible>=14.6.0`, which requires **Python 3.12+**.
 Trying to `pip install` on Python 3.10 fails with:
 
 ```
-ERROR: Could not find a version that satisfies the requirement ansible>=14.3.1
+ERROR: Could not find a version that satisfies the requirement ansible>=14.6.0
 ```
 
 **Install Python 3.12 from deadsnakes first**, then build the venv with it:
@@ -220,7 +229,7 @@ pip install --upgrade pip
 pip install -r requirements.txt
 
 # 5. Sanity check
-ansible --version        # expect: ansible [core 2.21.4+]
+ansible --version        # expect: ansible [core 2.21.6+]
 ```
 
 > **If `add-apt-repository` fails** with "Unable to fetch" or similar, dhcp-oob

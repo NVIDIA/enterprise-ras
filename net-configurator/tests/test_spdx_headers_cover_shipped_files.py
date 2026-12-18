@@ -27,13 +27,25 @@ LICENSE = "SPDX-License-Identifier:"
 EXEMPT = re.compile(r"^(LICENSE|LICENSES/.+)$")
 
 
-def _tracked():
-    proc = subprocess.run(["git", "ls-files", "-z", "--", "."], cwd=REPO,
+def _tracked(cwd=REPO):
+    """Tracked files, or None outside a git checkout (a release tarball).
+
+    The release gate commits the public tree before testing it, and runs with
+    ERA_NO_SKIP=1, so there the checks below never degrade to a skip.
+    """
+    proc = subprocess.run(["git", "ls-files", "-z", "--", "."], cwd=cwd,
                           capture_output=True)
-    assert proc.returncode == 0, (
-        "net-configurator must be a git checkout (the release gate commits "
-        f"the public tree before testing it): {proc.stderr.decode()}")
+    if proc.returncode != 0 and b"not a git repository" in proc.stderr:
+        return None
+    assert proc.returncode == 0, proc.stderr.decode()
     return sorted(p for p in proc.stdout.decode().split("\0") if p)
+
+
+def _tracked_or_skip():
+    files = _tracked()
+    if files is None:
+        pytest.skip("not a git checkout (release tarball): no tracked files to check")
+    return files
 
 
 def _glob_to_re(pattern):
@@ -75,9 +87,20 @@ def test_generated_output_and_workbooks_are_annotated():
     assert not _annotated("scripts/excel_parser.py", annotations)
 
 
+def test_tracked_is_none_outside_a_git_checkout(tmp_path):
+    """README Option A installs from a tarball with no `.git`; that is not an error."""
+    assert _tracked(cwd=tmp_path) is None
+
+
+@pytest.mark.internal_only(".git")
+def test_the_monorepo_checkout_is_listed_by_git():
+    """In the repo and in CI the licensing check runs; it never degrades to a skip."""
+    assert _tracked() is not None
+
+
 def test_every_shipped_file_has_licensing_information():
     annotations = _annotations()
-    files = _tracked()
+    files = _tracked_or_skip()
     assert len(files) > 1000, "git ls-files found too few files to be the tree"
     missing = []
     for rel in files:
@@ -94,7 +117,7 @@ def test_every_shipped_file_has_licensing_information():
 
 def test_annotation_globs_are_not_dead():
     """An annotation that matches nothing hides a typo, not a file."""
-    files = _tracked()
+    files = _tracked_or_skip()
     for rxs, ann in _annotations():
         for rx in rxs:
             assert any(rx.match(f) for f in files), (rx.pattern, ann["path"])

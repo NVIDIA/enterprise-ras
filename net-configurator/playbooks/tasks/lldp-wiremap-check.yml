@@ -1,0 +1,54 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# ERA-80 / ADR-0152: the one LLDP vs Wire Map comparison, shared by
+# validate-lldp.yml (both link sets) and validate-servers.yml (hosts).
+# Runs on the control node, which has the workbook.
+#
+# Vars: lldp_links    hosts | switches
+#       lldp_raw_dir  directory of server-<name>.txt / switch-<name>.txt
+#       lldp_devices  inventory names to check
+#       lldp_peers    switches only: inventory switches a link may end on
+#       lldp_report   report path
+#       lldp_air_topology  switches on Air only: generated topology JSON, so
+#                     switch eth0 is expected where Air re-homes it
+# Sets: lldp_wiremap (command result), lldp_failed, lldp_verdict
+
+- name: Cross-check LLDP neighbours against the Wire Map
+  command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ playbook_dir }}/../scripts/lldp_wiremap_check.py"
+      - --links
+      - "{{ lldp_links }}"
+      - --workbook
+      - "{{ lldp_wiremap_workbook | default(playbook_dir ~ '/../input/' ~ common.arch ~ '/' ~ common.site ~ '/' ~ common.arch ~ '.xlsx') }}"
+      - --raw-dir
+      - "{{ lldp_raw_dir }}"
+      - --devices
+      - "{{ lldp_devices | join(',') }}"
+      - --peers
+      - "{{ (lldp_peers | default(lldp_devices)) | join(',') }}"
+      - --air-topology
+      - "{{ lldp_air_topology | default('') }}"
+      - --report
+      - "{{ lldp_report }}"
+  register: lldp_wiremap
+  changed_when: false
+  failed_when: false
+  delegate_to: localhost
+  run_once: true
+
+- name: Show LLDP / Wire Map cross-check
+  debug:
+    msg: "{{ lldp_wiremap.stdout_lines + (lldp_wiremap.stderr_lines | default([])) }}"
+  run_once: true
+
+- name: LLDP / Wire Map verdict
+  set_fact:
+    lldp_failed: "{{ (lldp_wiremap.rc | int) != 0 }}"
+    lldp_verdict: >-
+      {{ {0: 'PASS', 1: 'FAIL: miscabling', 2: 'FAIL: not checked'}.get(lldp_wiremap.rc | int,
+         'ERROR: check did not run (rc ' ~ lldp_wiremap.rc ~ ')') }}
+  run_once: true

@@ -30,6 +30,7 @@ from utils import loopbacks_sheet_name  # noqa: E402
 from intake_reader import find_section, read_section  # noqa: E402
 from intake_derive import DERIVABLE_SETTINGS  # noqa: E402
 import intake_style  # noqa: E402
+import port_disabled  # noqa: E402
 
 DEPRECATION = (
     "convert_workbook is a transitional migration aid and will be "
@@ -124,6 +125,11 @@ from intake_layout import (  # noqa: E402
 
 
 
+def _sets_port_disabled(ws, r, cols):
+    col = cols.get("Port Disabled")
+    return bool(col) and port_disabled.parse_value(ws.cell(r, col).value) is not False
+
+
 def _convert_wiremap(legacy_wb, out_wb):
     src = legacy_wb["Wire Map"]
     src_cols = _header_index(src)
@@ -140,9 +146,14 @@ def _convert_wiremap(legacy_wb, out_wb):
     for r in range(2, src.max_row + 1):
         # A link with no A-side system name is not a link — matches the
         # definition the equivalence test itself uses for "link count".
-        if not src.cell(r, src_cols["System Name (A)"]).value:
+        # A row that sets Port Disabled is kept anyway: its Z end alone is a
+        # valid disable (ADR-0143), and a bad value must reach validate-excel.
+        if (not src.cell(r, src_cols["System Name (A)"]).value
+                and not _sets_port_disabled(src, r, src_cols)):
             continue
         for legacy_name, intake_name in WIREMAP_COLUMN_MAP.items():
+            if legacy_name not in src_cols:
+                continue                  # e.g. Port Disabled predates ADR-0143
             value = src.cell(r, src_cols[legacy_name]).value
             dst.cell(out_row, dst_cols[intake_name], value)
         out_row += 1

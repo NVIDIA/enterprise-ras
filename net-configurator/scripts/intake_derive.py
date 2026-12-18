@@ -51,8 +51,27 @@ def _names(links):
                 yield str(name)
 
 
-def derive_gpu_planes(links):
-    """Number of distinct GPU planes, from `g(s)l-planeN-*` system names.
+# Function-declared GPU-leaf roles (`gsl-planeN` / `gl-planeN`, docs/ROLES.md).
+ROLE_PLANE_RE = re.compile(r"^gs?l-plane(\d+)$", re.IGNORECASE)
+
+
+def _plane(name, roles):
+    """GPU plane of a link endpoint: from its Function-declared role when one
+    is given (issue #112, ADR-0057), else from the hostname (legacy)."""
+    role = (roles or {}).get(name)
+    if role:
+        m = ROLE_PLANE_RE.match(str(role).strip())
+        return int(m.group(1)) if m else None
+    m = PLANE_RE.match(name)
+    return int(m.group(1)) if m else None
+
+
+def derive_gpu_planes(links, roles=None):
+    """Number of distinct GPU planes among the link endpoints.
+
+    ``roles`` maps system name -> canonical role (the Switch Data Function).
+    A name in it is classified by that role whatever it is called; a name
+    missing from it falls back to the `g(s)l-planeN-*` hostname pattern.
 
     Converged architectures have *links* whose names simply don't match
     `PLANE_RE` — that derives to a single collapsed plane rather than
@@ -69,12 +88,11 @@ def derive_gpu_planes(links):
             "from a converged fabric (which has links, just none matching "
             "the plane-name pattern); an empty list must not silently "
             "default to a single collapsed plane.")
-    planes = {int(m.group(1)) for name in _names(links)
-              if (m := PLANE_RE.match(name))}
+    planes = {p for name in _names(links) if (p := _plane(name, roles)) is not None}
     return len(planes) if planes else 1
 
 
-def derive_convergence(links):
+def derive_convergence(links, roles=None):
     """'dedicated_gpu' when GPU-plane switches exist, else 'full'.
 
     See derive_gpu_planes() for why an empty `links` list raises rather
@@ -85,5 +103,5 @@ def derive_convergence(links):
             "derive_convergence() got an empty links list -- there is "
             "nothing to derive convergence from. See derive_gpu_planes() "
             "for why this raises rather than defaulting to 'full'.")
-    has_plane = any(PLANE_RE.match(name) for name in _names(links))
+    has_plane = any(_plane(name, roles) is not None for name in _names(links))
     return "dedicated_gpu" if has_plane else "full"

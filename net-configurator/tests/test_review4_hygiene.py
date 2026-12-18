@@ -31,14 +31,23 @@ SPDX = [
 # REUSE-IgnoreEnd
 
 
-def _tracked(*patterns):
+def _tracked(*patterns, cwd=REPO):
+    """Tracked files matching `patterns`, or None outside a git checkout.
+
+    The release gate commits the public tree before testing it, and runs with
+    ERA_NO_SKIP=1, so there the YAML check never degrades to a skip.
+    """
     proc = subprocess.run(["git", "ls-files", "-z", "--", *patterns],
-                          cwd=REPO, capture_output=True)
+                          cwd=cwd, capture_output=True)
+    if proc.returncode != 0 and b"not a git repository" in proc.stderr:
+        return None
     assert proc.returncode == 0, proc.stderr.decode()
     return sorted(p for p in proc.stdout.decode().split("\0") if p)
 
 
 YAML = _tracked("*.yml", "*.yaml", "*.yml.example")
+needs_git = pytest.mark.skipif(
+    YAML is None, reason="not a git checkout (release tarball): no tracked YAML to check")
 
 
 def _yaml_head_problem(text):
@@ -50,12 +59,25 @@ def _yaml_head_problem(text):
     return None
 
 
+def test_tracked_is_none_outside_a_git_checkout(tmp_path):
+    """README Option A installs from a tarball with no `.git`; that is not an error."""
+    assert _tracked("*.yml", cwd=tmp_path) is None
+
+
+@pytest.mark.internal_only(".git")
+def test_the_monorepo_checkout_is_listed_by_git():
+    """In the repo and in CI the YAML check runs; it never degrades to a skip."""
+    assert YAML is not None
+
+
+@needs_git
 def test_yaml_inventory_is_what_we_expect():
     assert len(YAML) > 400, len(YAML)
     assert "inventories/secrets.yml" in YAML
     assert "output/2-8-9-800/default/inventory/group_vars/servers.yml" in YAML
 
 
+@needs_git
 def test_every_yaml_file_opens_with_document_marker_then_spdx():
     bad = {}
     for rel in YAML:

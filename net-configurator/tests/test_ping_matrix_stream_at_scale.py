@@ -57,7 +57,7 @@ printf '%s\\n' "${#remote}" >> "$REMOTE_SIZES"
 if [[ "$remote" == *"ping-matrix.sh"* && "$REJECT_UPLOAD" == 1 ]]; then exit 7; fi
 exec bash -c "$remote"
 ''')
-    _stub(bin_dir / 'ping', 'exit 0\n')
+    _stub(bin_dir / 'ping', 'echo "1 packets transmitted, 1 received, 0% packet loss"\n')
     _stub(bin_dir / 'nohup', 'bash -n "$2" && cp "$2" "$CAPTURED" && exec "$@"\n')
     captured = tmp_path / 'captured.sh'
     result = subprocess.run(['/bin/sh', '-c', mod['cmd']], input=mod['stdin'] + '\n',

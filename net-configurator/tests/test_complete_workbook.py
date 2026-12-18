@@ -17,6 +17,7 @@ from pathlib import Path
 
 import openpyxl
 import pytest
+import isolated_tree  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent
 ARCH = "2-8-9-800"
@@ -25,17 +26,10 @@ SRC = NC / "input" / ARCH / "default" / f"{ARCH}.xlsx"
 sys.path.insert(0, str(NC / "scripts"))
 
 # Generation writes into input/ and output/ (and `.era-context` at the tool
-# root), so every test works in its own copy of the tool tree. Writing into the
-# shared tree raced under `make test-fast` with any test that globs input/.
-_TREE_IGNORE = shutil.ignore_patterns(
-    "output", "archive", ".git", ".venv*", "__pycache__", "*.pyc",
-    ".pytest_cache", ".era-secrets", ".era-context", "legacy", "tests")
-
-
+# root), so every test works in its own copy of the tool tree, which copies
+# neither shared tree (ADR-0137).
 def _tree(tmp_path):
-    nc = tmp_path / "nc"
-    shutil.copytree(NC, nc, ignore=_TREE_IGNORE)
-    return nc
+    return isolated_tree.context_tree(tmp_path)
 
 
 def _run(tree, *args):
@@ -249,10 +243,7 @@ def test_every_import_path_writes_the_completed_workbook(tmp_path):
     """
     # import-excel.py also writes `.era-context` at the tool root; run it in a
     # private copy so other workers copying the tree never see that file churn.
-    nc = tmp_path / "nc"
-    shutil.copytree(NC, nc, ignore=shutil.ignore_patterns(
-        "output", "archive", ".git", ".venv*", "__pycache__", "*.pyc",
-        ".pytest_cache", ".era-secrets", ".era-context", "legacy", "tests"))
+    nc = isolated_tree.context_tree(tmp_path)
     site = "pytest-importpath"
     src_dir = nc / "input" / ARCH / site
 

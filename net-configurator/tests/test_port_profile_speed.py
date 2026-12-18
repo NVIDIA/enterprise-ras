@@ -16,8 +16,6 @@ column before correcting those values would push `link speed 100G` onto ports
 that production runs at 200G, which is worse than the column being dead.
 """
 import re
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -27,6 +25,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
+import isolated_tree  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 PARSER = REPO / "scripts" / "excel_parser.py"
@@ -83,28 +82,18 @@ def test_inventory_speed_matches_the_workbook(arch):
 def test_unrecognised_speed_is_rejected_not_propagated(tmp_path):
     """A malformed Speed warns and is dropped rather than reaching a config."""
     arch, site = "2-4-3-200", "era55-badspeed"
-    in_dir = REPO / "input" / arch / site
-    out_dir = REPO / "output" / arch / site
-    in_dir.mkdir(parents=True, exist_ok=True)
-    dst = in_dir / f"{arch}.xlsx"
-    try:
-        shutil.copy2(REPO / "input" / arch / "default" / f"{arch}.xlsx", dst)
-        wb = openpyxl.load_workbook(dst)
-        ws, cols, r = workbook_access.port_profile_row(wb, "ISL")
-        ws.cell(r, cols["speed"]).value = "very-fast"
-        wb.save(dst)
-        p = subprocess.run(
-            [sys.executable, str(PARSER), "--arch", arch, "--site", site,
-             "--skip-validate"], capture_output=True, text=True, cwd=str(REPO))
-        assert p.returncode == 0, p.stdout + p.stderr
-        assert "unrecognised Speed" in (p.stdout + p.stderr)
-        core = yaml.safe_load(
-            (out_dir / "inventory" / "group_vars" / "core.yml").read_text())
-        assert "speed" not in core.get("isl_interfaces", {}), \
-            "a malformed speed must be dropped, not passed through"
-    finally:
-        shutil.rmtree(in_dir, ignore_errors=True)
-        shutil.rmtree(out_dir, ignore_errors=True)
+    root = isolated_tree.parser_tree(tmp_path)
+    dst = isolated_tree.seed_site(root, arch, site)
+    wb = openpyxl.load_workbook(dst)
+    ws, cols, r = workbook_access.port_profile_row(wb, "ISL")
+    ws.cell(r, cols["speed"]).value = "very-fast"
+    wb.save(dst)
+    p, inv = isolated_tree.run_parser(root, arch, site, "--skip-validate")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "unrecognised Speed" in (p.stdout + p.stderr)
+    core = yaml.safe_load((inv / "group_vars" / "core.yml").read_text())
+    assert "speed" not in core.get("isl_interfaces", {}), \
+        "a malformed speed must be dropped, not passed through"
 
 
 # ------------------------------------------------ the values are still wrong ---

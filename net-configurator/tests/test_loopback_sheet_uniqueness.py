@@ -24,11 +24,11 @@ block turns that from a latent bug into a test failure.
 
 import collections
 import re
-import subprocess
 from pathlib import Path
 
 import openpyxl
 import pytest
+import isolated_tree  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -47,26 +47,9 @@ PLANE_SWITCH = re.compile(r"^(gl|gsl|gs)-plane(\d+)-(\d+)$")
 
 
 def _tracked_workbooks():
-    """Shipped input workbooks only.
-
-    Prefer git so locally-imported throwaway sites (gitignored) are excluded.
-    The source tarball has no .git, so fall back to the shipped site names.
-    """
-    try:
-        out = subprocess.run(
-            ["git", "ls-files", "input/*/*/*.xlsx"],
-            cwd=REPO, capture_output=True, text=True, check=True,
-        ).stdout.split()
-        if out:
-            return sorted(out)
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        pass
-    return sorted(
-        str(p.relative_to(REPO))
-        for p in REPO.glob("input/*/*/*.xlsx")
-        if not str(p).endswith(".intake.xlsx")
-        if p.parent.name in ("default", "largescale")
-    )
+    """Shipped input workbooks only, never a locally-imported throwaway site
+    (named exactly, not listed: ADR-0137)."""
+    return [str(p.relative_to(REPO)) for p in isolated_tree.published_workbooks()]
 
 
 def _sheet_entries(path):

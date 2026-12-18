@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
 # NVUE CLI Configuration for cl-02
-# Generated: 2026-09-18T13:10:42Z
+# Generated: 2026-12-14T14:32:56Z
 # Format: NVUE CLI commands (Simplified with Pure Jinja2)
 
 #============================================================================
@@ -353,15 +353,15 @@ nv set router policy prefix-list ERA_PREFIXES rule 30 match 172.16.178.0/24 max-
 nv set router policy prefix-list ERA_PREFIXES rule 40 action permit
 nv set router policy prefix-list ERA_PREFIXES rule 40 match 172.16.179.0/24 max-prefix-len 32
 nv set router policy prefix-list ERA_PREFIXES rule 50 action permit
-nv set router policy prefix-list ERA_PREFIXES rule 50 match 192.168.200.0/24 max-prefix-len 32
+nv set router policy prefix-list ERA_PREFIXES rule 50 match 192.168.200.0/22 max-prefix-len 32
 nv set router policy prefix-list OOB_HOSTS rule 10 action permit
-nv set router policy prefix-list OOB_HOSTS rule 10 match 192.168.200.0/24 max-prefix-len 32
+nv set router policy prefix-list OOB_HOSTS rule 10 match 192.168.200.0/22 max-prefix-len 32
 nv set router policy prefix-list LOCAL_OOB_LOOPBACK rule 10 action permit
 nv set router policy prefix-list LOCAL_OOB_LOOPBACK rule 10 match 172.16.1.152/32 max-prefix-len 32
 nv set router policy prefix-list OOB_LOCAL_IF rule 10 action permit
 nv set router policy prefix-list OOB_LOCAL_IF rule 10 match 172.16.1.152/32 max-prefix-len 32
 nv set router policy prefix-list OOB_PREFIXES rule 10 action permit
-nv set router policy prefix-list OOB_PREFIXES rule 10 match 192.168.200.0/24 max-prefix-len 32
+nv set router policy prefix-list OOB_PREFIXES rule 10 match 192.168.200.0/22 max-prefix-len 32
 nv set router policy prefix-list OOB_PREFIXES rule 20 action permit
 nv set router policy prefix-list OOB_PREFIXES rule 20 match 172.16.1.152/32 max-prefix-len 32
 nv set router policy prefix-list VTEP_PREFIXES rule 5 action permit
@@ -467,6 +467,7 @@ nv set vrf OOB loopback ip address 172.16.1.152/32
 nv set vrf OOB router bgp address-family ipv4-unicast state enabled
 nv set vrf OOB router bgp address-family ipv4-unicast redistribute connected state enabled
 nv set vrf OOB router bgp address-family ipv4-unicast route-export to-evpn state enabled
+nv set vrf OOB router bgp address-family ipv4-unicast route-export to-evpn skip-evpn-imported enabled
 nv set vrf OOB router bgp address-family ipv4-unicast route-import from-vrf state enabled
 nv set vrf OOB router bgp address-family ipv4-unicast route-import from-vrf list EXIT
 nv set vrf OOB router bgp address-family ipv4-unicast route-import from-vrf route-map OOB_FILTER
@@ -489,6 +490,7 @@ nv set vrf EXIT loopback ip address 172.16.1.184/32
 nv set vrf EXIT router bgp address-family ipv4-unicast state enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast redistribute connected state enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast route-export to-evpn state enabled
+nv set vrf EXIT router bgp address-family ipv4-unicast route-export to-evpn skip-evpn-imported enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast route-import from-vrf state enabled
 nv set vrf EXIT router bgp address-family ipv4-unicast route-import from-vrf list OOB
 nv set vrf EXIT router bgp address-family ipv4-unicast route-import from-vrf route-map EXIT_FILTER
@@ -806,6 +808,9 @@ nv set system message pre-login '###############################################
 nv set system message post-login '####################################################################
 #       You are successfully logged in to: cl-02 - site: largescale / arch: 2-4-5-800
 ####################################################################'
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
 nv set system ssh-server state enabled
 nv set system date-time timezone Etc/Zulu
 nv set system wjh channel forwarding trigger l2

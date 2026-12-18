@@ -6,8 +6,10 @@ Unit tests for Jinja2 templates.
 Includes both structural checks (existence, syntax) and rendering tests
 that verify templates produce correct NVUE commands when given mock variables.
 """
+import os
 import re
 import shlex
+import subprocess
 import pytest
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
@@ -767,8 +769,11 @@ class TestCoreTemplateRendering:
         output = template.render(**core_vars)
 
         assert "nv set system aaa ldap base-dn 'dc=x;reboot'" in output
-        assert "nv set system aaa ldap bind-dn 'cn=admin`id`'" in output
-        assert "nv set system aaa ldap secret 'p$(whoami)'" in output
+        assert "nv set system aaa ldap bind-dn" not in output
+        assert "nv set system aaa ldap secret" not in output
+        assert "nv unset system aaa ldap bind-dn\n" in output
+        assert "nv unset system aaa ldap secret\n" in output
+        assert "whoami" not in output and "admin`id`" not in output
 
     def test_bridge_vlan_commands(self, core_cli_template, core_vars):
         """Output contains VLAN bridge domain commands for all configured VLANs."""
@@ -1099,8 +1104,10 @@ class TestCoreTemplateRendering:
         template = env.get_template(core_cli_template.name)
         output = template.render(**core_vars)
 
-        # Should not contain LDAP-specific commands
-        assert "ldap" not in output.lower() or "ldap" in "# LDAP".lower()
+        assert core_vars["ldap"]["enabled"] is False
+        ldap_commands = [line for line in output.splitlines()
+                         if "ldap" in line.lower() and not line.lstrip().startswith("#")]
+        assert ldap_commands == []
 
     def test_ldap_enabled_with_missing_nested_keys_does_not_crash(
         self, core_cli_template, core_vars
@@ -1126,8 +1133,8 @@ class TestCoreTemplateRendering:
         # clearly what's missing — don't just silently generate a
         # broken LDAP block.
         assert "MISSING_ldap_base_dn_SET_IN_EXCEL" in output
-        assert "MISSING_ldap_root_dn_SET_IN_EXCEL" in output
-        assert "MISSING_ldap_admin_password_SET_IN_VAULT" in output
+        assert "MISSING_ldap_root_dn_SET_IN_EXCEL" not in output
+        assert "MISSING_ldap_admin_password_SET_IN_VAULT" not in output
 
         # And the rest of the template should still render — check a
         # few non-LDAP landmarks appear.
@@ -1161,8 +1168,8 @@ class TestCoreTemplateRendering:
         # Sentinels MUST still appear even when the values are empty
         # strings (falsy, not undefined).
         assert "MISSING_ldap_base_dn_SET_IN_EXCEL" in output
-        assert "MISSING_ldap_root_dn_SET_IN_EXCEL" in output
-        assert "MISSING_ldap_admin_password_SET_IN_VAULT" in output
+        assert "MISSING_ldap_root_dn_SET_IN_EXCEL" not in output
+        assert "MISSING_ldap_admin_password_SET_IN_VAULT" not in output
 
         # Crucially, the silent-empty broken form (trailing whitespace
         # only) must NOT appear. If the test sees `base-dn\n` without a
@@ -1189,12 +1196,49 @@ class TestCoreTemplateRendering:
         output = template.render(**core_vars)
 
         assert "base-dn dc=acme,dc=example,dc=com" in output
-        assert "bind-dn cn=admin,ou=Users,dc=acme,dc=example,dc=com" in output
-        assert "ldap secret real-vault-password" in output
+        assert "nv set system aaa ldap bind-dn" not in output
+        assert "cn=admin,ou=Users" not in output
+        assert "nv unset system aaa ldap bind-dn\n" in output
+        assert "nv unset system aaa ldap secret\n" in output
+        assert "real-vault-password" not in output
         assert "ldap server 10.0.0.10" in output
 
         # No sentinels when all values are provided.
         assert "MISSING_ldap" not in output
+
+    @pytest.mark.parametrize("speed", ["400G", "800G"])
+    def test_whole_port_speed_targets_swpN_not_a_subport(
+            self, core_cli_template, core_vars, speed):
+        """ERA-197: a Breakout 1 port has no sub-interfaces, so its speed (and
+        every other per-interface command) must name swp62, never swp62s0."""
+        env = _make_rendering_env(core_cli_template.parent)
+        template = env.get_template(core_cli_template.name)
+        core_vars["storage_interfaces"] = {
+            "ports": [63], "breakout": 1, "lanes": 8, "speed": speed,
+            "vrf": "STORAGE", "subports": ["swp63"]}
+        output = template.render(**core_vars)
+
+        assert f"nv set interface swp63 link speed {speed}" in output
+        assert "swp63s" not in output
+        typed = next(line for line in output.splitlines() if line.endswith(" type swp"))
+        assert typed.split()[3].split(",").count("swp63") == 1
+
+    def test_whole_port_isl_neighbor_and_host_bond_member_are_swpN(
+            self, core_cli_template, core_vars):
+        """The inline (port, breakout) -> name sites follow expand_subports."""
+        env = _make_rendering_env(core_cli_template.parent)
+        template = env.get_template(core_cli_template.name)
+        core_vars["isl_interfaces"]["ports"] = [51]
+        core_vars["isl_interfaces"]["breakout"] = 1
+        core_vars["network_roles"]["cpu"]["ports"] = [5]
+        core_vars["network_roles"]["cpu"]["breakout"] = 1
+        core_vars["default_vrf_bgp"] = {"neighbors": [
+            {"interfaces": "isl", "peer_group": "underlay"}]}
+        output = template.render(**core_vars)
+
+        assert "router bgp neighbor swp51 peer-group underlay" in output
+        assert "bond member swp5\n" in output
+        assert "swp51s" not in output and "swp5s" not in output
 
 
 # ---------------------------------------------------------------------------
@@ -1240,90 +1284,46 @@ class TestZTPShellInjectionRegression:
     def test_template_exists(self, ztp_sh_template):
         assert ztp_sh_template.exists()
 
-    def test_hostile_password_survives_as_single_shell_token(self, ztp_sh_template):
-        """Rendering with an injection payload must produce exactly one
-        shell token for the password — no command split."""
+    def test_no_password_is_rendered_for_any_value(self, ztp_sh_template):
+        """ERA-219: the script (kept by Cumulus as a 0644 ztp_script-<ts>)
+        renders no password at all, so no value can break its quoting."""
         env = _ztp_render_env(ztp_sh_template.parent)
-        tmpl = env.get_template(ztp_sh_template.name)
-        output = tmpl.render(**_ztp_context(HOSTILE_PASSWORD))
+        for pw in (HOSTILE_PASSWORD, LEGIT_APOSTROPHE_PASSWORD, "Cumu1usLinux!"):
+            output = env.get_template(ztp_sh_template.name).render(**_ztp_context(pw))
+            assert pw not in output and shlex.quote(pw) not in output, pw
 
-        nv_line = next(
-            line for line in output.splitlines()
-            if "nv set system aaa user" in line and "password" in line
-        )
-        tokens = shlex.split(nv_line)
-        assert tokens[-1] == HOSTILE_PASSWORD, (
-            f"password was split by the shell — expected one literal token, "
-            f"got {tokens[-1]!r} with surrounding tokens {tokens[-3:]!r}"
-        )
-
-    def test_hostile_password_also_safe_in_chpasswd_line(self, ztp_sh_template):
-        """The fallback `echo user:password | chpasswd` line must also keep
-        the whole user:password pair as a single token."""
+    def test_no_chpasswd_fallback_left_to_quote(self, ztp_sh_template):
+        """ERA-201 removed the `echo user:password | chpasswd` fallback. A
+        reintroduced fallback needs its own single-token check."""
         env = _ztp_render_env(ztp_sh_template.parent)
-        tmpl = env.get_template(ztp_sh_template.name)
-        output = tmpl.render(**_ztp_context(HOSTILE_PASSWORD))
+        output = env.get_template(ztp_sh_template.name).render(
+            **_ztp_context(HOSTILE_PASSWORD))
+        assert "chpasswd" not in output
 
-        chpasswd_line = next(
-            line for line in output.splitlines()
-            if "chpasswd" in line and line.strip().startswith("echo ")
-        )
-        # Up to the `|` is the echo command; split just that part.
-        echo_part = chpasswd_line.split("|", 1)[0].strip()
-        tokens = shlex.split(echo_part)
-        assert tokens[0] == "echo"
-        assert tokens[1] == f"cumulus:{HOSTILE_PASSWORD}", (
-            f"user:password was split by the shell — got tokens {tokens!r}"
-        )
-
-    def test_none_of_the_injected_commands_appear_at_command_level(self, ztp_sh_template):
-        """Defense-in-depth: the literal injection substring `touch /tmp/pwned`
-        must only ever appear *inside* a quoted literal, never as a
-        standalone shell command position."""
+    @pytest.mark.parametrize("pw", [HOSTILE_PASSWORD, LEGIT_APOSTROPHE_PASSWORD])
+    def test_fetched_password_reaches_nv_as_one_token_and_runs_nothing(self, ztp_sh_template, tmp_path, pw):
+        """The password now arrives at run time in the fetched file. Staging
+        passes it to `nv` as exactly one argument and executes none of it."""
+        pw = pw.replace("/tmp/pwned", str(tmp_path / "pwned"))
         env = _ztp_render_env(ztp_sh_template.parent)
-        tmpl = env.get_template(ztp_sh_template.name)
-        output = tmpl.render(**_ztp_context(HOSTILE_PASSWORD))
-
-        # Grab every line that mentions the injection fragment.
-        hits = [l for l in output.splitlines() if "touch /tmp/pwned" in l]
-        assert hits, "test setup bug: injection fragment not found anywhere"
-        for line in hits:
-            # Tokenize. If the fragment is inside a quoted literal, the
-            # whole password comes out as one token. If a shell would
-            # actually execute `touch`, `touch` appears as its own token.
-            try:
-                tokens = shlex.split(line.split("|", 1)[0].strip())
-            except ValueError:
-                pytest.fail(f"rendered line is not even valid shell: {line!r}")
-            assert "touch" not in tokens, (
-                f"injection command leaked to a command position: {line!r}"
-            )
-
-    def test_legit_apostrophe_password_renders_cleanly(self, ztp_sh_template):
-        """A real-world password containing an apostrophe must render
-        without breaking the script — this is both a security and a
-        reliability regression."""
-        env = _ztp_render_env(ztp_sh_template.parent)
-        tmpl = env.get_template(ztp_sh_template.name)
-        output = tmpl.render(**_ztp_context(LEGIT_APOSTROPHE_PASSWORD))
-
-        nv_line = next(
-            line for line in output.splitlines()
-            if "nv set system aaa user" in line and "password" in line
-        )
-        tokens = shlex.split(nv_line)
-        assert tokens[-1] == LEGIT_APOSTROPHE_PASSWORD
-
-    def test_default_password_renders_identically_to_pre_fix(self, ztp_sh_template):
-        """Sanity check: the common-case default password produces the
-        expected literal and the whole script is still valid shell."""
-        env = _ztp_render_env(ztp_sh_template.parent)
-        tmpl = env.get_template(ztp_sh_template.name)
-        output = tmpl.render(**_ztp_context("Cumu1usLinux!"))
-
-        assert "password 'Cumu1usLinux!'" in output, (
-            "default password should render as a plain single-quoted literal"
-        )
+        output = env.get_template(ztp_sh_template.name).render(**_ztp_context("unused"))
+        func = re.search(r"^function stage_password\(\) ?\{.*?^\}$", output, re.M | re.S).group(0)
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        argv = tmp_path / "argv"
+        (bin_dir / "nv").write_text(f"#!/bin/bash\nprintf '%s\\n' \"$#\" \"${{@: -1}}\" > {argv}\n")
+        (bin_dir / "nv").chmod(0o755)
+        pwfile = tmp_path / "pw"
+        pwfile.write_text(pw)
+        script = tmp_path / "run.sh"
+        script.write_text(f"password_verifies() {{ return 1; }}\n{func}\n"
+                          f"ztp_password_file={shlex.quote(str(pwfile))}\nstage_password\n")
+        env_ = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        p = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env_, timeout=30)
+        assert p.returncode == 0, p.stderr
+        n, last = argv.read_text().split("\n", 1)
+        assert (n, last.rstrip("\n")) == ("7", pw)
+        assert not (tmp_path / "pwned").exists()
 
 
 class TestLoginBannerOOB:

@@ -32,13 +32,14 @@ from excel_parser import canonical_category  # noqa: E402
 import intake_to_legacy  # noqa: E402
 from validate_excel import (  # noqa: E402
     ValidationResult, validate_nodes, validate_single_tier_su)
+import isolated_tree  # noqa: E402
 
 try:
     from models import available_sus, get_arch_row
 except ImportError:  # public distribution
     available_sus = get_arch_row = None
 
-SHIPPED = sorted(REPO.glob("input/*/*/*.xlsx"))
+SHIPPED = isolated_tree.published_workbooks()
 
 
 def _shipped_su_and_oob(xlsx: Path):

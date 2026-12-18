@@ -254,20 +254,25 @@ def test_distinct_subnets_without_l3_errors():
     assert any('require L3 OOB' in e for e in result.errors), result.errors
 
 
-def test_distinct_subnets_with_l3_does_not_error():
+def test_distinct_subnets_with_l3_are_rejected_as_multi_vlan_oob():
+    """L3 lifts the L2-only error but not ERA-256's (ADR-0184): multi-VLAN OOB
+    is not supported in this release in any oob_uplink_mode."""
     parsed_vlans = [VLAN_10, VLAN_11]
     parsed_nodes = [_oob_node('oob-switch-01', 10, '10.10.10.5', 2),
                     _oob_node('oob-switch-02', 11, '10.10.11.5', 3)]
     result = ValidationResult()
     validate_cross_sheet_data({'oob_uplink_mode': 'l3'}, parsed_nodes, parsed_vlans, result)
     assert not any('require L3 OOB' in e for e in result.errors), result.errors
+    assert any('multi-VLAN OOB is not supported in this release' in e
+               for e in result.errors), result.errors
 
 
 def test_single_oob_vlan_happy_path_no_guardrail_errors():
     """Mirrors the shipped single-OOB-VLAN defaults: one OOB VLAN, switches
     with blank 'OOB VLAN' (falls back to the sole default), device inside
-    the subnet. None of the four guardrails should fire."""
-    parsed_vlans = [VLAN_10,
+    the subnet. None of the guardrails should fire. The shipped OOB VLAN is
+    200, the only one the OOB switch template renders (ERA-256, ADR-0184)."""
+    parsed_vlans = [dict(VLAN_10, id=200),
                      {'id': 300, 'name': 'inband', 'subnet': '172.16.178.0/24',
                       'gateway': '172.16.178.1', 'vrf': 'INBAND', 'network': None,
                       'dhcp_relay_client': '', 'row': 5}]

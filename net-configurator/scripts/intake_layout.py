@@ -17,7 +17,7 @@ reader's `column_map` / `read_section` callers before editing.
 
 from intake_reader import column_map, header_row
 
-# Row 1 (group labels) / row 2 (real headers), 23 columns — mirrors the
+# Row 1 (group labels) / row 2 (real headers), 24 columns — mirrors the
 # shipped intake template (see tests/intake_fixtures.WIREMAP_HEADERS,
 # Task 1).
 WIREMAP_HEADERS = [
@@ -28,7 +28,7 @@ WIREMAP_HEADERS = [
     "Interface Type (Z)", "Port (Z)", "Transceiver (Z)", "Port Side (Z)",
     "Cable Split (Z)",
     "Network Profile", "Cable Length (m)", "Cable Type", "Cable SKU",
-    "Display in Air",
+    "Display in Air", "Port Disabled",
 ]
 
 
@@ -47,6 +47,7 @@ WIREMAP_COLUMN_MAP = {
     "Port Side (B)": "Port Side (Z)",
     "Cable Split (B)": "Cable Split (Z)",
     "Network Profile": "Network Profile",
+    "Port Disabled": "Port Disabled",
 }
 
 

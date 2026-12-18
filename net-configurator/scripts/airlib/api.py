@@ -934,11 +934,61 @@ def create_node_instruction(
     if name:
         body["name"] = name
 
-    # Try v3 flat endpoint first, fall back to v1 nested endpoint
+    return _post_instruction(client, api, headers, node_id, body, body)
+
+
+def create_file_instruction(
+    client: httpx.Client,
+    base_url: str,
+    token: str,
+    sim_id: str,
+    node_name: str,
+    files: dict[str, str],
+    post_commands: list[str] = (),
+    *,
+    name: str = "",
+    wait_for_network: bool = False,
+    reachability_ip: str | None = None,
+) -> dict:
+    """Create a file Node Instruction: Air lands each file, then runs post_commands.
+
+    The Air agent logs a file's path, not its content (nvidia-air-agent
+    `executors/file.py`), whereas it logs every shell line verbatim. Files
+    that carry a secret therefore travel here, never in a shell command.
+    The agent writes each file under its own umask; set modes in
+    post_commands. Each post command runs in its own shell.
+    """
+    api = _api(base_url)
+    headers = {**_headers(token), "Content-Type": "application/json"}
+    node_id = _find_node_id(client, base_url, token, sim_id, node_name)
+    body: dict = {
+        "node": node_id,
+        "executor": "file",
+        "data": {
+            "files": [{"path": p, "content": c} for p, c in files.items()],
+            "post_commands": list(post_commands),
+        },
+        "wait_for_network": wait_for_network,
+    }
+    if wait_for_network and reachability_ip:
+        body["reachability_check"] = {"reachability_ip": reachability_ip}
+    if name:
+        body["name"] = name
+    # The v1 endpoint takes the legacy shape: a JSON object of path -> content
+    # plus `post_cmd`, serialised to a string.
+    v1_body = {**body, "data": json.dumps({**files, "post_cmd": list(post_commands)})}
+    return _post_instruction(client, api, headers, node_id, body, v1_body)
+
+
+def _post_instruction(
+    client: httpx.Client, api: str, headers: dict, node_id: str,
+    v3_body: dict, v1_body: dict,
+) -> dict:
+    """POST to the v3 flat endpoint, falling back to the v1 nested one on 404."""
     url_v3 = f"{api}/api/v3/simulations/nodes/instructions/"
     url_v1 = f"{api}/api/v1/simulation-node/{node_id}/instructions/"
 
-    for url in (url_v3, url_v1):
+    for url, body in ((url_v3, v3_body), (url_v1, v1_body)):
         resp = client.post(url, headers=headers, json=body)
         if resp.status_code != 404:
             return _checked_json(resp)

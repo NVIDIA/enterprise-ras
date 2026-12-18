@@ -131,8 +131,9 @@ rejected switch password, which must be set). Switch-side passwords
 when the workbook or inventory enables LDAP, deployment state is unknown,
 or you choose to configure LDAP in the shared template) are checked **at prompt time** with the same rules
 `make generate` and the deploy targets enforce (`scripts/check_secrets.py`) and re-prompted on
-failure. `SECRETS_PASSWORD_POLICY=placeholder` relaxes the rule the same way it
-does for the gate.
+failure. `SECRETS_PASSWORD_POLICY=placeholder` does not relax the switch
+passwords, exactly as at the gate (ADR-0078 D7c); it still relaxes
+`ldap_user_default_password`.
 
 At the end the wizard offers to `ansible-vault encrypt` the file (default yes).
 The vault password is looked up from `ANSIBLE_VAULT_PASSWORD_FILE`, else
@@ -184,18 +185,21 @@ rejected with an error instead of silently editing the shared template.
 The ERA policy for switch passwords is the Cumulus Linux *password security*
 rule set: at least 8 characters, a lowercase letter, an uppercase letter, a
 digit and a special character, and not the switch username (`switch_user`,
-default `cumulus`). It is enforced whether or not your switches have
-`nv set system security password-hardening` enabled (off by default on
-Cumulus 5.18; this tool does not turn it on or off) so that the same
-`secrets.yml` works on a hardened switch too. ZTP applies `switch_password`
-and `push-switch-configs` rotates to `switch_ansible_password`; on a hardened
-switch a value that fails the rules is refused, the switch keeps the factory
-password and every later step logs in with the wrong one.
+default `cumulus`). Every generated switch config enables Cumulus password
+hardening explicitly (`nv set system security password-hardening state
+enabled`; it is off by default on Cumulus 5.18), so these rules are what the
+switch itself enforces once the config is applied. ZTP sets `switch_password`
+in the same apply as the config and `push-switch-configs` rotates to
+`switch_ansible_password`. A value that fails the rules does not become the switch password.
+Measured on Cumulus VX 5.18.3: on the Air NOZTP path `chpasswd` refuses it; in ZTP on an
+already-provisioned switch provisioning stops before the config apply and nothing is applied,
+but why it stops was not captured, and a factory-fresh switch was not tested. Either way the
+switch keeps the password it had and every later step logs in with the wrong one.
 
 `make generate` (Step 0b) and the switch deploy / ZTP targets
 (`push-switch-configs`, `air-deploy*`, `switch-ztp-deploy`, `ztp-setup`,
 `ztp-update`) therefore run `scripts/check_secrets.py` first and **stop** when
-`switch_password` or `switch_ansible_password` would be refused — including
+`switch_password` or `switch_ansible_password` fails those rules — including
 the untouched `CHANGE_ME` placeholder from `secrets.yml.example` — or when
 `switch_ansible_password` is missing altogether (the switch inventory
 references it with no default). The message names the key and the rule(s) it fails,
@@ -211,7 +215,7 @@ never the value.
   run, and writes `output/<arch>/<site>/DEV-PLACEHOLDER-SECRETS.txt` naming the
   waived keys (never the values). The file is removed on the next run without
   the opt-in. Never set it for a real deployment.
-- **Status page.** When `status_page_enabled` is `Yes` in the generated
+- **Status page.** When `status_page_enabled` is enabled in either the workbook or the generated
   inventory, `status_page_password` must be set, not a placeholder, not the
   username and not equal to `switch_password` / `switch_ansible_password`. This
   is checked on Air and physical alike and is **not** waived by the development
@@ -234,12 +238,37 @@ never the value.
   value viable and never guesses at what Ansible would render.
 - Check a file by hand: `python3 scripts/check_secrets.py --arch 2-8-5-200`
   or `--file path/to/secrets.yml`.
-- If your switches knowingly run without password hardening and you want a
-  simpler password, `SECRETS_PASSWORD_POLICY=placeholder` (make variable or
-  environment) relaxes the check to *set, non-empty, not a placeholder such as
-  `CHANGE_ME`, not the username*. `GENERATE_SKIP_VALIDATE=1` (on
-  `make generate`) or `DEPLOY_SKIP_VALIDATE=1` (on the deploy targets)
-  bypasses the check entirely (not recommended).
+- `SECRETS_PASSWORD_POLICY=placeholder` (make variable or environment) no
+  longer relaxes the switch passwords. Every generated config enables
+  password hardening (with `expiration 180` / `expiration-warning 15`), so a
+  switch password that passes only the placeholder rules is incompatible
+  with it; the gate fails it at `make generate` with a message naming
+  `SECRETS_PASSWORD_POLICY=placeholder` and ADR-0078 D7c.
+  `GENERATE_SKIP_VALIDATE=1` (on `make generate`) or `DEPLOY_SKIP_VALIDATE=1`
+  (on the deploy targets) bypasses the check entirely (not recommended).
+
+### Step 0b still reports a placeholder after you set a password
+
+Read the file path and key in the error. A bare `make secrets` edits
+`inventories/secrets.yml`, the template for new sites. Once a site has its own
+`secrets.yml`, import and generation preserve that copy, including any
+placeholders it still contains.
+
+For example, if Step 0b names
+`output/2-4-3-200/v9test/inventory/group_vars/all/secrets.yml` and says
+`status_page_password is a placeholder value`, run this from the tool root.
+
+```bash
+make secrets ARCH=2-4-3-200 SITE=v9test
+```
+
+Use the architecture and site from your error path. At the **ZTP status page
+basic-auth password** prompt, enter a dedicated password distinct from the
+switch passwords. Pressing Enter at this prompt keeps the current value,
+including a placeholder. Encrypting the file also preserves that value.
+Save the site file and rerun the command that failed.
+Passing both `ARCH` and `SITE` matters even after `make use`. The secrets
+wizard ignores the saved context, and omitting `SITE` selects `default`.
 
 ### Plain text (development/testing)
 
@@ -285,6 +314,14 @@ the Ansible stage only. It is supported for playbook-only targets such as
 also run Python readers and require `make secrets`, `.era-secrets/vault-pass`,
 `ANSIBLE_VAULT_PASSWORD_FILE`, `ANSIBLE_VAULT_IDENTITY_LIST`, or
 `ansible.cfg`. The prompted password is never written anywhere.
+
+`deploy-servers-via-jump` resolves `server_ansible_password` before the
+playbook starts, to hand the jump host's `sshpass -e` its password through the
+environment (`scripts/with-server-sshpass.py`). It uses Ansible's own option
+parser, vault setup and templating on the same arguments and `ANSIBLE_ARGS`,
+so every source above works, including per-variable `!vault`;
+`--ask-vault-pass` prompts once for this read and again when the playbook
+starts.
 
 The Python readers (`generate-node-instructions.py`, `air-deploy.py`,
 `fix-ext-storage-frr.py`, and `air-ssh-check.py`) use this precedence through

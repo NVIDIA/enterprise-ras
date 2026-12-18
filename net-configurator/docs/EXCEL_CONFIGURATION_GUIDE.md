@@ -30,6 +30,8 @@ The **intake form is the only input format** (ADR-0064). It has seven sheets:
 
 Five further sheets are optional and read only if present — `Prefix lists`, `Route policy`, `Community lists`, `ACLs`, `Custom_Config`. They are omitted from the standard workbooks; see [Optional override sheets](#optional-override-sheets).
 
+Keep the template's column headers. Matching ignores case and extra spaces, but `validate-excel` fails a workbook whose header row is missing a column marked **yes** (or *for ZTP*) in the tables below, because the tool would read that column as blank on every row. A missing column marked *no* that the tool reads (`Port Side`, `Cable Split`, `Port Disabled`, `Use`, `DHCP Relay Client`, `OOB in`, `Notes`) only warns: every row reads it as blank, which is its default (a workbook without `Port Disabled` is read as all `No`). One exception: if `Port Disabled` is missing and another Wiremap column looks like a renamed one (a header such as `Disabled`, `Port Disable`, `Disabled Port` or a close misspelling like `Port Disbaled`, holding `Yes`/`No` values), `validate-excel` fails and names that column, because its `Yes` ports would otherwise be configured up. Rename the header to `Port Disabled`. A different column that only mentions disabling, such as `Disable LLDP` or `Disabled Reason`, is not mistaken for it.
+
 ### Two settings you cannot declare
 
 `gpu_planes` and `convergence` are **derived from the Wiremap**, not authored. A declared value could contradict the cabling, which is the bug class this removes — so there is nowhere to declare one. The read-only `Derived` sheet shows what was computed and which rows it came from.
@@ -71,8 +73,23 @@ Columns are grouped under two banners, **Source** (the `(A)` side) and **Destina
 | `Network Profile` | — | **yes** | Must match a `Port Profiles` row or a VLAN's fabric name |
 | `Cable Length (m)`, `Cable Type`, `Cable SKU` | — | no | Recorded, not consumed |
 | `Display in Air` | — | **yes** | `Yes` puts the link in the Air topology, `No` omits it |
+| `Port Disabled` | — | no | `Yes` shuts down every populated endpoint port on the row; `No` or blank leaves it up (ADR-0143) |
+
+**Do not merge cells down the data rows.** A merged cell keeps its value only in its top row, so `validate-excel` fails a merge spanning several rows in a column it reads (`System Name`, `Port`, `Port Side`, `Cable Split`, `Network Profile`, `Display in Air`, `Port Disabled`). It also fails a merge within one row that covers a read column other than its first cell, such as `System Name (Z)` through `Port (Z)`, unless the row is otherwise empty (a note row). On a cabled row (both ends named, neither `NA` nor a `SPARE` placeholder; external peers such as `cust-net-edge-01` and `ext-storage-01` count as cabled), it also fails a bare-number switch port (`49`; write `swp49`) unless the profile is `Air -`, or `Unused`/`Disabled` on a row not shown in Air (`Display in Air` not `Yes`; the Air topology uses a shown row's port name as written), and a blank `Network Profile` on a row with a switch end unless `Port Disabled = Yes`.
 
 **`Display in Air` is load-bearing.** A blank cell is not treated as `Yes`: the link silently vanishes from the Air topology and the OOB cabling check fails with no obvious cause.
+
+**`Port Disabled` controls enablement; `Network Profile` still describes purpose (ADR-0143).** Pre-populate a port with its real profile and set `Port Disabled = Yes`; there is no disabled variant of a profile. `Yes` disables every populated endpoint on the row: A only, Z only, or both, so a row with only one endpoint is valid. A switch port keeps all of its profile configuration and also gets `nv set interface <port> link state down`; a Z-only `Yes` row renders exactly as the same port authored on side A. (A Z-only row without `Port Disabled = Yes` is still not a link.) In nc-v9 only switch ports are disabled: a host NIC, BMC or external peer on the row keeps its configuration (host netplan is unchanged), and `validate-excel` warns, naming it, that it stays configured and connectivity returns if the switch port is re-enabled. An endpoint on a row with no switch endpoint renders nothing, and `validate-excel` warns and names it. `validate-excel` fails a value other than `Yes`/`No`/blank, a `Yes` row with no endpoint, a port that is not on the switch, a port consumed by an 8x breakout neighbour, and the same endpoint marked both `Yes` and `No`. A workbook without the column is read as all `No`. A Network Profile containing `disabled` or `neighbor`, and the parser's built-in `DEFAULT_DISABLED_INTERFACES` fallback, still disable ports in nc-v9 but warn: both are rejected in nc-v10, so use `Port Disabled = Yes` instead. With storage MH off, an unauthored second leg is still neither created nor disabled; only a row you author is.
+
+**DPU BMC rows are real cabling, not Air links.** A GPU node or support server with a BlueField-3 DPU has one extra `OOB / IPMI` row for the DPU's own BMC port (e.g. `B3240 DPU 1 BMC`). Keep it at `Display in Air = No`: each server has exactly one `Yes` management row (its BMC/iLO/XCC), because an Air node cannot bond two OOB links.
+
+**SU4 has one more OOB switch than the published ERA tables.** The DPU BMC ports do not fit on two SN2201s, so 2-4-3-200, 2-4-5-400, 2-8-5-200, 2-8-5-400, 2-8-9-400-SP and 2-8-9-800 expect 3 OOB switches at SU4 (and 2-8-9-800 expects 4 at SU6). A workbook built from the ERA table counts at those SUs gets a `validate-excel` warning that the active OOB switch count doesn't match the source model. That is deliberate: add the switch.
+
+**Size OOB DHCP for physical management ports (ADR-0112).** For physical deployments, the planner budgets one lease for each active OOB Wiremap row marked `Display in Air = No` (typically three per server). This column describes cabling. Set `deploy_in_air = No` for hardware. A physical host's management NIC that uses DHCP without a reservation (blank `Mac Address`) takes a lease from the same pool sized only for `Display in Air = No` ports, so supply its MAC (ERA-252) or configure its IP statically. The reference workbook generator can widen the OOB prefix to `/23` or `/22` for large sites (for example, 408 clients on 2-8-9-800 SU32).
+
+For a physical site, the planner keeps the existing range if it fits. Otherwise it adds ranges from other free blocks in the same subnet until the combined capacity covers the clients. It excludes known static addresses, gateways, switch SVIs and infrastructure reservations. Check all generated ranges against site IPAM and existing DHCP scopes before deploying. `validate-excel` rejects insufficient capacity and conflicting ranges. Before widening any subnet, check adjacent VLANs for overlap.
+
+Air omits physical-only links, so those ports require no simulated leases. Server management addresses and infrastructure reservations still count. Validate with `deploy_in_air = No` before deploying to hardware.
 
 **All-`No` GPU/CPU links on an SU draw a warning.** If every GPU and CPU/in-band row of an SU's compute nodes is `No`, the Air sim builds those nodes with an OOB link and no data-plane at all — almost always a copy-paste slip. `validate-excel` / `generate` warn once per SU (only when `deploy_in_air` is `Yes`) and, when run interactively, ask `Set Display in Air = Yes on these N GPU/CPU rows? [y/N]`. Answering `y` backs the workbook up to `archive/<date>/` and flips exactly those rows to `Yes`, then re-validates. For scripted runs pass `AIR_DISPLAY_FIX=yes` (or `no`) — e.g. `make generate ARCH=2-8-5-200 AIR_DISPLAY_FIX=yes`; a non-interactive run without it only warns and never touches the file. A single `Yes` anywhere in the SU is enough — hiding *some* links is fine.
 
@@ -108,6 +125,36 @@ One sheet, four stacked tables. The first starts at row 1; the others are found 
 | `Comments` | no | |
 | `DHCP Relay Client` | no | VRF name to relay into, or `No` |
 
+### OOB VLAN (management network)
+
+The VLAN row with VRF `OOB` is the management network: its `IP Subnet` and
+`Gateway Addr` are the OOB subnet and gateway every switch `eth0`, BMC and
+server `eth0` uses. Any prefix length that fits the hosts works (for example
+a `/25`).
+
+**Multi-VLAN OOB is not supported in this release** (ADR-0184).
+`make validate-excel` rejects, in L2 and L3 OOB and in Air and on physical
+sites, a workbook with more than one VRF `OOB` row, more than one OOB subnet,
+an OOB VLAN other than `200`, or an OOB switch whose `OOB VLAN` cell is not
+`200`. The OOB switch configuration puts its bridge, VNI and SVI on VLAN 200,
+and the servers and the OOB DHCP plan use a single OOB subnet.
+
+### GPU VLANs and routing tables
+
+Each GPU NIC of a server gets its own policy-routing table, holding a default
+route via that NIC's gateway. The table number is the NIC's GPU VLAN plus
+`(physical plane - 1) x 100` (`gpu_rail<R>_plane<P>` rows; a `gpu_rail<R>` row
+is plane 1), plus the NIC's index within its plane on a dual-plane
+`gpu_plane<N>` layout. On a single-plane layout the physical netplan uses the
+GPU VLAN itself.
+
+`make validate-excel` rejects GPU VLAN numbers that give two GPU NICs of one
+server the same table, or a table that is 0, 253, 254, 255 (kernel tables) or
+the CPU VLAN (bond0's table) (ADR-0184). For example, with
+`gpu_rail0_plane1` on VLAN 920 (table 1020), `gpu_rail0_plane0` cannot use
+VLAN 1020. The reference VLANs (900-907 on plane 0, 920-927 on plane 1) give
+tables 900-907 and 1020-1027.
+
 ### VRFs
 
 `VRF Name` · `Description` · `L3 VNI` · `VLAN`
@@ -119,6 +166,45 @@ The L3 VNI and its VLAN are per-VRF and must not collide with an L2 VLAN.
 `Profile` · `Port Mode` · `Native/Access VLAN` · `Allowed VLANs` · `Untagged VLAN` · `VRF` · `LACP Bypass` · `Speed` · `Breakout` · `Lanes` · `Auto-Negotiate`
 
 `Profile` is what the Wiremap's `Network Profile` column refers to. `Speed`, `Breakout` and `Lanes` are authoritative — they override the tool's per-role hardware defaults, so a wrong value here silently produces wrong port config.
+
+`Auto-Negotiate` is blank (switch default), `enabled` or `disabled`. `on` and `off` are accepted and emitted as `enabled` and `disabled`, the only values NVUE takes. `validate-excel` refuses anything else.
+
+#### VLAN columns
+
+`Native/Access VLAN` and `Untagged VLAN` each hold one VLAN number, written as digits (`300`, not `300.0`). `Allowed VLANs` holds the tagged VLAN list (`200,400,501`, ranges such as `300-310` allowed).
+
+A bridged profile (any `Port Mode` but `L3`) with `Allowed VLANs` is a trunk and needs one untagged VLAN: `Untagged VLAN` when set, otherwise `Native/Access VLAN`. For example, `Native/Access VLAN` 300 and `Allowed VLANs` `200,400,501` generates `bridge domain br_default vlan 200,400,501` and `bridge domain br_default untagged 300`. Without `Allowed VLANs`, `Native/Access VLAN` is the port's access VLAN (`bridge domain br_default access 300`). `make validate-excel` rejects a trunk profile with neither VLAN, and a VLAN cell that is not a whole number, naming the profile and the cell. An `L3` port is unbridged; VLAN fields on it are ignored with a warning.
+
+#### Whole-port profiles (`Breakout` = 1)
+
+A `Breakout` 1 profile uses the whole port as one interface (for example `swp62`), and every generated command for it names `swp62`, never a sub-interface such as `swp62s0`. No breakout or lane command is generated for a whole port, so the port runs on all its lanes. `make validate-excel` rejects a `Breakout` 1 profile whose `Lanes` or `Speed` does not match a supported whole-port profile on every switch it is cabled to:
+
+| Serving switch | Ports | `Lanes` | `Speed` |
+|---|---|---|---|
+| SN5600 / SN5610: every fabric switch rendered (leaf, spine, core) | all front-panel ports | `8` | `400G` or `800G` |
+| SN2201 `oob-switch` | QSFP28 uplinks `swp49`–`swp52` | `4` | `100G` |
+
+For example, `Breakout` 1 / `Lanes` 8 / `Speed` 400G cabled to an SN5600 core port generates `nv set interface swp62 link speed 400G`. For 400G on 4 lanes use a split profile (`Breakout` 2, `Lanes` 4). The error names the Port Profiles row, the switch model, how many of the profile's ports that switch serves and the first Wiremap cell, followed by:
+
+```
+* Supported whole-port profiles: fabric ports - 400G or 800G with 8 lanes; SN2201 uplinks - 100G with 4 lanes.
+```
+
+A whole-port ISL is written `swpN` on both cores in the Wiremap, like any other whole port.
+
+The `GPU Network` profile is never whole-port in the current ERA design: every architecture's GPU NIC is broken out (for example 400G, `Breakout` 2, `Lanes` 4). `make validate-excel` rejects a `Breakout` 1 `GPU Network` profile whatever its `Lanes` and `Speed`, whether the Wiremap references it as `GPU Network`, `GPU Rail N` or `GPU Rail N Plane P`. The error ends with:
+
+```
+* A whole-port (Breakout 1) GPU Network profile is not supported by the current ERA design. Use the Breakout, Lanes and Speed of the architecture's GPU NIC (for example 400G, Breakout 2, Lanes 4).
+```
+
+Scope of this check:
+
+- Every Wiremap row that uses the profile is checked at both ends. Each switch end is checked against its own model, so a profile cabled to both an SN5600 and an SN2201 uplink matches neither when `Lanes` and `Speed` are filled in. Give each its own profile.
+- `Lanes` and `Speed` are compared only when filled in. A blank cell is not treated as a mismatch, and neither is a `Speed` the import ignores (it must look like `800G`; lowercase `800g` is dropped with a warning).
+- Not checked: SN2201 copper ports `swp1`–`swp48` (they have no breakout modes), host / NIC ends, and `edge` and `air-oob` devices, which are not configured.
+- This check only compares `Lanes` and `Speed`. It does not reject a `Breakout` 1 profile cabled to a sub-port (`swpNs0`).
+- `Breakout` values above 1 are not covered here. They must still be one of the lane splits the tool can generate: 2×4, 4×2 or 8×1 lanes.
 
 ### DHCP Relay
 
@@ -142,7 +228,8 @@ One row per switch. Grouped headers on row 1 (`Switch`, `Switch IP's`, `L3`, `L2
 | `Router-ID` | no | Defaults to the loopback |
 | `ASN` | **yes** | BGP ASN. A pair sharing an MLAG/ES shares an ASN. |
 | `OOB lo`, `INBAND (N-S) lo`, `EXIT lo`, `GPU lo`, `STORAGE lo` | per-VRF | Per-VRF loopbacks. Blank = the tool's computed default from `loopback_base`. |
-| `OOB in`, `CPU (N-S) int`, `Support int`, `Storage int`, `GPU (E-W) int` | no | Per-VRF SVI addresses where the switch needs one |
+| `OOB in` | no | OOB switches only: that switch's SVI on its OOB VLAN. Blank = allocated automatically in Switch Data row order; a filled value takes precedence and the automatic allocation skips it. Must be a host address inside the switch's OOB subnet, not its network, broadcast or gateway address. Ignored on Disabled and Air-only rows; warned and ignored on any row that is not an OOB switch. |
+| `CPU (N-S) int`, `Support int`, `Storage int`, `GPU (E-W) int` | no | Per-VRF SVI addresses where the switch needs one |
 | `OOB VLAN`, `Prefix` | **yes** | The management VLAN and its mask length |
 | `ZTP` | **yes** | `Yes` to provision via ZTP |
 | `Enabled` | **yes** | `No` keeps the row as a placeholder — ports stay provisioned, no config is generated |
@@ -163,7 +250,7 @@ One row per interface of every non-switch device — servers, storage, and the A
 | `Logical Interface` | no | Bond or VLAN interface the address sits on |
 | `IP`, `Prefix`, `Gateway` | for addressed rows | |
 | `NICOSName` | no | The name the host OS gives the NIC |
-| `Mac Address` | for ZTP/Air | |
+| `Mac Address` | for physical DHCP reservations | Enter the management NIC's MAC on the `eth0` or blank `Logical Interface` row. Air generates MACs. |
 | `Profile` | no | Port profile for this interface |
 | `Function` | **yes** | `edge`, `external-conn`, `utility`, `dhcp`, … |
 | `Type` | **yes** | `switch` or `node` |
@@ -208,15 +295,16 @@ is then a declaration under the rules above.
 
 ## Sheet 6: Deployment
 
-Key/value settings, one per row: name in column A, value in column B. Rows in **UPPERCASE** with no value are section headers — `GENERAL`, `AIR DEPLOYMENT`, `NETWORK`, `MANAGEMENT`, `TELEMETRY`, `ADVANCED`, `VERSIONS`. Lines beginning `#` are instructions and are skipped.
+Key/value settings, one per row: name in column A, value in column B. Rows in **UPPERCASE** with no value are section headers — `GENERAL`, `AIR DEPLOYMENT`, `NETWORK`, `MANAGEMENT`, `ADVANCED`, `VERSIONS` (older workbooks also have `TELEMETRY`). Lines beginning `#` are instructions and are skipped. The shipped workbooks no longer have the `disabled_ports`, `netq_ip` or `ztp_server` rows; a workbook that still has them is read exactly as before.
 
 | Setting | Notes |
 |---------|-------|
 | `site_name`, `architecture` | Identify the deployment. `architecture` must match a supported arch. |
 | `deploy_in_air`, `status_page_enabled` | Air behaviour. `deploy_in_air` defaults to `Yes` when the row is absent. A row that is present but blank is not `Yes`: it builds the physical variant, so write `Yes` or `No`; set `No` for a physical site ([physical ZTP](ZTP_MODES.md#physical-ztp)). `status_page_enabled` defaults to `No`. |
+| `inference_only_enabled` | `Yes` = no East/West fabric (inference-only). Required as `Yes` on an `NA` architecture (`2-2-1-NA`, `2-4-1-NA`, `2-8-1-NA`) and rejected on every other architecture; with `Yes`, any E/W switch, GPU NIC Wiremap row or GPU VLAN is an error. Missing or blank = `No`. |
 | `ns_tiers`, `ew_tiers` | Fabric tier counts |
 | `loopback_base` | The /24 loopbacks are computed from when a per-switch cell is blank |
-| `disabled_ports` | Comma-separated physical port numbers (1–64) to shut down, e.g. `60, 62, 64`; blank uses the arch default |
+| `disabled_ports` | **Deprecated (ADR-0143); leave blank.** Comma-separated physical port numbers. Use the Wiremap `Port Disabled` column instead; a value keeps its old limited effect in nc-v9 and draws a warning |
 | `gpu_vlan_mode` | e.g. `per_rail_per_plane` |
 | `oob_uplink_mode` | `L2` or `L3` — selects which OOB infrastructure is built |
 | `ldap_*` | LDAP, when `ldap_enabled` is `Yes` |
@@ -224,6 +312,7 @@ Key/value settings, one per row: name in column A, value in column B. Rows in **
 | `timezone`, `ntp_servers` | |
 | `pre_login_message`, `post_login_message` | Banners. `{hostname}`, `{site}`, `{arch}` are substituted. |
 | `mh_mac`, `anycast_mac` | EVPN multihoming and anycast MACs |
+| `storage_multihoming_enabled` | `Yes` or `No`. Missing, empty or `Yes`: each L2 storage server is dual-homed on an EVPN-MH bond (one ESI per server), exactly as before the row existed. `No`: each storage link authored in the Wiremap is a plain port in the storage VLAN, with no bond and no ESI on the switch; author only the legs you cable, and a port you do not author stays free for any other row. A storage server with one authored leg gets its storage address on `bond0` with one member. Example: `input/2-8-9-800/l2-storage/2-8-9-800.xlsx`. See [Choosing a storage workbook](#choosing-a-storage-workbook). |
 | `ztp_server` | *(inert)* nothing reads it in either OOB uplink mode — the OOB-subnet ZTP reservation is fixed at `.100` and inventory `ztp_server_ip` comes from `scripts/inventory_defaults.yml`; `make validate-excel` warns if set to anything else |
 | `num_physical_ports` | Ports on the switch model |
 
@@ -231,6 +320,38 @@ Two further blocks live at the bottom of the same sheet:
 
 - **VERSIONS** — Cumulus version per switch role (`core`, `oob`, `csl`, `gsl`).
 - **AIR DEPLOYMENT** — Cumulus version → Air image name, plus `Air Management Subnet`.
+
+### Choosing a storage workbook
+
+All 49 shipped example workbooks (`input/sample-*.xlsx`,
+`input/largescale-*.xlsx` and `input/<arch>/<site>/<arch>.xlsx`) have routed
+`Storage Uplink` (L3) rows. `storage_multihoming_enabled` applies only to
+`Storage` (L2 access) rows; it does not change the routed uplinks.
+
+| You want | Start from | `storage_multihoming_enabled` | `Storage` (L2) rows |
+|---|---|---|---|
+| Routed storage only | any of the other 48 shipped examples | not set (it has no effect) | none |
+| L2 storage, single-homed legs | `input/2-8-9-800/l2-storage/2-8-9-800.xlsx` as shipped | `No` | three legs: `storage-01` on both CSLs, `storage-02` on `csl-01` only; plus four routed uplinks |
+| L2 storage on EVPN multihoming | that workbook, edited as below | missing, blank or `Yes` (the default) | each storage host wired to both peers, one leg per peer |
+
+To build the EVPN-multihoming layout from the reference workbook:
+
+1. Copy it and set `site_name` to a site of your own.
+2. Set `storage_multihoming_enabled` to `Yes`, or clear it.
+3. Give every storage host one `Storage` row to each switch of the pair
+   (`csl-01` and `csl-02`), on the same port number on both switches. In the
+   shipped workbook, that means adding a row from `storage-02`
+   `B3220 SL1 Port 2` to `csl-02` `swp5s1`, the port its `csl-01` leg uses,
+   which is free on `csl-02`.
+4. Run `make validate-excel EXCEL=<path-to-your-copy>`. It reports a storage
+   bond whose two members are on the same switch or on different port numbers.
+   It does not report a storage host with only one leg; with multihoming on,
+   that host gets no storage bond.
+
+No shipped workbook exercises L2 storage with `Yes`. A custom workbook with
+this layout has passed external testing. That test and the Air runs of the shipped
+`l2-storage` reference cover deployment and configuration only; storage I/O on
+physical hardware was not measured.
 
 ### Where the Air infrastructure gets its addresses
 
@@ -614,11 +735,14 @@ For a basic physical deployment without Air or LDAP:
 **Deployment:**
 - Set `architecture` to your arch (e.g., `2-8-5-200`)
 - Set `loopback_base` to your loopback range
-- Leave AIR DEPLOYMENT fields blank
+- Set `deploy_in_air` to `No`. An absent row means `Yes`, which builds the Air variant.
+- Keep a Cumulus version for each switch function (the shipped workbooks set `5.19.0`)
 - Set `ldap_enabled` to `No`
 - There is no ZTP toggle in the workbook; run `make ztp-setup` / `make switch-ztp-deploy` to use ZTP
 
-**Switch Data / Host Data:** Fill in all switches and servers with management IPs. Leave `ZTP MAC Address` / `Mac Address` blank for auto-generation. Per-switch BGP ASNs go in the **Switch Data** `ASN` column; the shipped workbook already has them.
+**Switch Data / Host Data:** Fill in all switches and servers with their real management IPs. For each switch that will bootstrap by ZTP (DHCP), enter its real `ZTP MAC Address`: switch MACs are generated only for Air, so a physical switch without one gets no DHCP reservation. A switch you configure by direct push (`make push-switch-configs`) needs no MAC. See [Physical ZTP](ZTP_MODES.md#physical-ztp) for the ZTP server's placeholders, interface names and DNS. Per-switch BGP ASNs go in the **Switch Data** `ASN` column; the shipped workbook already has them.
+
+For each server that needs a DHCP reservation, enter its management NIC's real `Mac Address` beside its `IP` in **Host Data**. Use the row with `Logical Interface` set to `eth0` or blank. Leave the MAC blank for a statically configured host. The inventory keeps the IP and dnsmasq creates no reservation. See [ZTP and MAC Addresses](ZTP_MAC_ADDRESSES.md).
 
 **Network Data:** Use the default VLAN layout provided in the template. Set the OOB VLAN row's `IP Subnet`/`Gateway Addr` to your OOB network (see [OOB VLAN (management network)](#oob-vlan-management-network)).
 
@@ -660,7 +784,7 @@ If your organization uses different device names than the ERA convention:
 ### Deployment
 
 - **`loopback_base` is three octets, not a full IP.** Write `172.16.176`, not `172.16.176.0` or `172.16.176.0/32`. The fourth octet is assigned per-switch and per-VRF automatically.
-- **`disabled_ports` uses physical port numbers**, not breakout sub-ports. If port 50 is disabled, all its sub-ports (swp50s0, swp50s1, etc.) are disabled.
+- **`disabled_ports` is deprecated (ADR-0143).** It sets `interfaces_disabled` in `group_vars` `core.yml`, `csl.yml` and `cl.yml`, and in a core/CSL/CL switch's `host_vars` only when the Wiremap gives that switch no direct interfaces; every other switch's `host_vars` override it, so on shipped workbooks a value that is not an 8x-breakout neighbour never reaches a config. A port the field lists may not also be cabled on a core/CSL/CL Wiremap row, whatever its `Port Disabled` value: remove it from the field. The neighbours of an 8x breakout are derived automatically. To shut down a port, set `Port Disabled = Yes` on its Wiremap row. The field is planned for removal in nc-v10.
 - **`mgmt_subnets` is retired.** `make validate-excel` hard-fails if a workbook still has it set — the OOB subnet now lives on the OOB VLAN row (VRF `OOB`) in Network Data. See [OOB VLAN (management network)](#oob-vlan-management-network).
 - **`management_switches` is retired.** The OOB switch count is derived from the Enabled `oob-switch-*` rows on Switch Data — there's no separate count field to keep in sync. If a workbook still has `management_switches` set, `make validate-excel` only warns that it's ignored; it no longer truncates or pads the OOB switch list.
 
@@ -668,10 +792,10 @@ If your organization uses different device names than the ERA convention:
 
 - **Names must be unique.** No two rows can share the same `Name` (Switch Data) / `System Name` (Host Data) value.
 - **Management IPs must be unique.** The validator flags duplicate IPs as errors.
-- **MAC addresses are optional for Air.** When deploying to NVIDIA Air, MACs are auto-generated using a deterministic hash of the node name. For physical deployments, switches need real MACs for ZTP DHCP reservations.
+- **Physical DHCP reservations use real MAC addresses.** For switches, enter `ZTP MAC Address` in Switch Data. For hosts, enter `Mac Address` on the Host Data management row (`Logical Interface` set to `eth0` or blank). Leaving it blank keeps the management IP in inventory and skips the host reservation. NVIDIA Air generates deterministic MACs from the node name and interface.
 - **Enabled takes `Yes`, `No` or `Air`.** If the column is missing entirely, all nodes default to enabled. `True`/`1` and blank also mean enabled, `False`/`0` disabled; anything else (for example `Y`) is an error naming the cell, because the generator would otherwise drop the node silently.
 - **Mgmt IP should NOT include the prefix.** On Switch Data, put the bare IP in `Mgmt IP` (column D, e.g. `192.168.200.5`) and the prefix length in `Prefix` (column T, e.g. `24`).
-- **`OOB VLAN` (Switch Data column S) only matters for `oob-switch-*` rows.** Leave it blank unless the workbook defines more than one OOB VLAN — see [OOB VLAN (management network)](#oob-vlan-management-network).
+- **`OOB VLAN` (Switch Data column S) only matters for `oob-switch-*` rows.** Leave it blank (it defaults to the sole OOB VLAN) or set it to `200`; multi-VLAN OOB is not supported in this release — see [OOB VLAN (management network)](#oob-vlan-management-network).
 
 ### Network Data
 
@@ -679,7 +803,8 @@ If your organization uses different device names than the ERA convention:
 - **VLAN names must be consistent with Wiremap profiles.** The parser uses fuzzy matching (e.g., `CPU/In-Band` matches profiles containing "cpu" or "in-band"), but exact matches are safer.
 - **Port Profiles define the default config for each network type.** Individual Wiremap rows can override port mode and VLAN settings, but the profile is the baseline.
 - **VRF names are case-sensitive.** Use `OOB`, `INBAND`, `GPU`, `EXIT` consistently.
-- **A second OOB VLAN row requires L3 OOB.** Two or more VRF=`OOB` rows with distinct subnets are only valid when `oob_uplink_mode = l3`; `make validate-excel` fails otherwise.
+- **One OOB VLAN, numbered 200.** A second VRF=`OOB` row, a second OOB subnet or an OOB VLAN other than 200 fails `make validate-excel` in every `oob_uplink_mode`, in Air and on physical sites: multi-VLAN OOB is not supported in this release. See [OOB VLAN (management network)](#oob-vlan-management-network).
+- **GPU VLAN numbers decide the servers' routing tables.** Two GPU NICs of one server must not land in the same table; see [GPU VLANs and routing tables](#gpu-vlans-and-routing-tables).
 
 ### Wiremap
 
@@ -781,7 +906,7 @@ Example:
 |---|---|
 | `ALL` | `nv set system message pre-login 'Authorized use only'` |
 | `Function: csl` | `nv set system snmp-server listening-address any` |
-| `Host: oob-switch-01` | `nv set system timezone Etc/UTC` |
+| `Host: oob-switch-01` | `nv set system date-time timezone Etc/UTC` |
 
 ---
 
@@ -801,10 +926,12 @@ The validator checks:
 - **Required fields**: Mandatory Deployment keys have values.
 - **IP format**: All IPs and CIDRs are syntactically valid IPv4.
 - **MAC format**: MAC addresses use `xx:xx:xx:xx:xx:xx` notation.
-- **Architecture**: Value is one of the eight valid architectures (`2-4-3-200`,
-  `2-4-5-400`, `2-4-5-800`, `2-8-5-200`, `2-8-5-400`, `2-8-9-400`, `2-8-9-800`, `2-8-9-400-SP`).
+- **Architecture**: Value is one of the twelve valid architectures (`2-2-1-NA`,
+  `2-2-3-400`, `2-4-1-NA`, `2-4-3-200`, `2-4-5-400`, `2-4-5-800`, `2-8-1-NA`,
+  `2-8-5-200`, `2-8-5-400`, `2-8-9-400`, `2-8-9-400-SP`, `2-8-9-800`).
 - **Duplicates**: No duplicate Function names, no duplicate management IPs.
 - **Port conflicts**: No duplicate switch port assignments in the Wiremap.
+- **Breakout conflicts**: every Port Profile wired to one physical switch port must declare the same `Breakout`. A port claimed by profiles with different breakouts fails, naming the switch, the port and each profile; give the profiles the same Breakout or move one profile's links to another port. A bare port (`swp64`) is the whole port, so wiring it alongside one of its sub-ports (`swp64s0`) also fails, whatever the profiles' Breakout.
 - **Cross-sheet consistency**: Wiremap `System Name (A)` / `System Name (Z)` values reference devices that exist in `Switch Data` or `Host Data`.
 - **Subnet sanity**: Gateways are within their node's management subnet (warning if not).
 - **Air infrastructure addresses** (ADR-0084): every address the import will
@@ -813,8 +940,15 @@ The validator checks:
   declared subnet and unique against every Nodes-tab host, gateway and switch
   SVI. An OOB VLAN too small to fit its hosts plus the infrastructure fails
   with the subnet, the usable-host count and the claimant that could not be
-  placed — widen the subnet or move hosts to another OOB VLAN (L3 OOB).
+  placed — widen the subnet (a second OOB VLAN is not supported in this
+  release).
+- **OOB VLAN** (ADR-0184): exactly one VRF `OOB` VLAN, numbered 200, used by
+  every OOB switch. See [OOB VLAN (management network)](#oob-vlan-management-network).
+- **GPU routing tables** (ADR-0184): the generator's per-NIC tables are
+  distinct on every server and none is 0, 253, 254, 255 or the CPU VLAN. See
+  [GPU VLANs and routing tables](#gpu-vlans-and-routing-tables).
 - **Declared data-plane IPs** (ADR-0034): every filled `IP` on a non-`eth0` `Host Data` row must bind to a known interface of that host, sit inside that interface's VLAN, avoid the gateway / switch SVIs / GPU fabric range, agree with the other rows of its bond, and be unique fabric-wide — including against addresses allocated to hosts whose cells are blank. Workbooks with no such cell skip this check.
+- **Whole-port profiles**: a `Breakout` 1 Port Profile's `Lanes` and `Speed`, where filled in, must match a supported whole-port profile on every switch it is cabled to: fabric ports 400G or 800G with 8 lanes, SN2201 uplinks 100G with 4 lanes. A `Breakout` 1 `GPU Network` profile is rejected in any reference form. See [Port Profiles](#port-profiles).
 - **Fabric optic integrity** (warning): switch-to-switch links — the `ISL` and
   `N/S Leaf Peer` port profiles — must be cabled in whole transceivers. Two
   warnings can appear. A **partial cage** means a broken-out port carries fewer
@@ -871,7 +1005,7 @@ make switch-ztp-deploy ARCH=2-8-5-200  # Physical
 | `site_name` | `default` |
 | `deploy_in_air` | `Yes` (an absent row builds the Air variant; a blank value builds the physical one; set `No` for physical) |
 | `ns_tiers` | `1` (compute converged; `2` = split `cl`+`cs`) |
-| `ew_tiers` | `1` (GPU converged; `2` = split `gl`+`gs` per plane) |
+| `ew_tiers` | `0` for inference-only (`-NA`) architectures, `1` for a converged GPU fabric, or `2` for split GPU leaf and spine tiers per plane. Older inference-only workbooks declaring `1` still import with zero E/W tiers. |
 | `tiers` | *(deprecated)* — seeds both `ns_tiers` / `ew_tiers` if missing |
 | `convergence` | `full` |
 | `ldap_enabled` | `No` |
@@ -887,7 +1021,7 @@ make switch-ztp-deploy ARCH=2-8-5-200  # Physical
 |--------|--------------------|
 | `Name` (Switch Data) / `System Name` (Host Data) | Primary key for all cross-references; the Wiremap's system names must match it. |
 | `Mgmt IP` | Every switch needs a management IP for ZTP and SSH access. |
-| `OOB VLAN` | Conditional — only required on `oob-switch-*` rows once the workbook defines more than one OOB VLAN (VRF `OOB`) row; otherwise blank defaults to the sole OOB VLAN. |
+| `OOB VLAN` | Optional on `oob-switch-*` rows: blank defaults to the sole OOB VLAN (VRF `OOB`); a filled value must be `200`, because multi-VLAN OOB is not supported in this release. |
 
 ### Wiremap -- Required Columns
 
@@ -898,6 +1032,17 @@ make switch-ztp-deploy ARCH=2-8-5-200  # Physical
 | `System Name (B)` | Identifies the connected switch / peer (B-side) for topology generation. |
 | `Port (B)` | Specifies the physical port on the B-side (switch) side. |
 | `Network Profile` | Determines how the port is configured (VLAN, mode, VRF). |
+
+Either endpoint of a host link may be on side A. `make import` identifies the
+host by its Host Data `System Name` and the switch by its Switch Data `Name`, not
+by column, and numbers the host's NIC labels the same way on either side
+(ADR-0148). `validate-excel` rejects a link whose endpoints are both hosts, both
+switches on a host profile, or a host port written as a switch port (`swpN`).
+
+For managed host-to-switch links on CPU, GPU, OOB, Support or Storage profiles,
+host-first normalisation makes a reused switch port an error in either
+orientation. Switch-to-switch and sentinel/external rows keep their authored
+orientation and existing duplicate-port handling.
 
 ---
 

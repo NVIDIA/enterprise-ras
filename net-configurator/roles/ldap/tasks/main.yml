@@ -18,8 +18,12 @@
   shell: echo PURGE | debconf-communicate slapd
   ignore_errors: yes
 
+# SEC (ERA-213): the selection, which carries the admin password, reaches
+# debconf-set-selections on stdin, so it is never in a shell command line.
 - name: Preseed debconf with slapd configuration BEFORE installation
-  shell: echo "slapd {{ item.question }} {{ item.vtype }} {{ item.value }}" | debconf-set-selections
+  command: debconf-set-selections
+  args:
+    stdin: "slapd {{ item.question }} {{ item.vtype }} {{ item.value }}"
   loop:
     - { question: "slapd/password1", value: "{{ ldap.admin_password }}", vtype: "password" }
     - { question: "slapd/password2", value: "{{ ldap.admin_password }}", vtype: "password" }
@@ -126,21 +130,22 @@
   changed_when: add_admin_user.rc == 0
   no_log: true
 
-# SEC (scan finding #6): per-user passwords also stay off argv. The password
-# is passed via the environment (readable only by root/same-user, not by
-# `ps auxww`) and written to a umask-077 temp file that slappasswd reads with
-# `-T`, then removed in the same step.
+# SEC (scan finding #6, ERA-213): per-user passwords stay off argv and out of
+# the deploy log. The password reaches the task on stdin, inside the module
+# arguments: a task `environment:` value would be printed in the `EXEC`
+# command line at -vvv. It goes to a umask-077 temp file that slappasswd reads
+# with `-T`, and is removed in the same step.
 - name: Generate SSHA passwords for users
   shell: |
     set -eu
     umask 077
-    printf '%s' "$LDAP_USER_PW" > /tmp/.ldap_user.secret
+    cat > /tmp/.ldap_user.secret
     slappasswd -T /tmp/.ldap_user.secret
     rm -f /tmp/.ldap_user.secret
   args:
     executable: /bin/bash
-  environment:
-    LDAP_USER_PW: "{{ item.password }}"
+    stdin: "{{ item.password }}"
+    stdin_add_newline: false
   loop: "{{ ldap.users }}"
   register: ldap_passwords
   changed_when: false
@@ -150,16 +155,24 @@
   set_fact:
     ldap_users_hashed: []
 
+# SEC (ERA-213): each loop item carries the user's plaintext password, which
+# ansible prints as `(item=...)` at every verbosity. The list keeps only the
+# SSHA hash, never the password, and neither task's output is logged.
 - name: Build hashed user list
   set_fact:
-    ldap_users_hashed: "{{ ldap_users_hashed + [ item.0 | combine({'ssha_password': item.1.stdout }) ] }}"
+    ldap_users_hashed: "{{ ldap_users_hashed + [ item.0 | dict2items | rejectattr('key', 'equalto', 'password') | items2dict | combine({'ssha_password': item.1.stdout }) ] }}"
   loop: "{{ ldap.users | zip(ldap_passwords.results) | list }}"
+  loop_control:
+    label: "{{ item.0.username }}"
+  no_log: true
 
 - name: Save LDIF file to create users
   ansible.builtin.template:
     src: users.j2
     dest: /tmp/add_users.ldif
     mode: '0600'
+  diff: false
+  no_log: true
 
 - name: Add users to LDAP directory
   command: ldapadd -x -D "{{ ldap.root_dn }}" -y /tmp/.ldap_bind.secret -f /tmp/add_users.ldif

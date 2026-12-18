@@ -1,0 +1,375 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# Controlled EVPN-MH failover-and-recovery (ERA-221). DISRUPTIVE: it takes one
+# server-facing switch port down and back up. Use an isolated test site.
+#
+#   1. Plan from the generated configs: the first switch pair sharing an
+#      EVPN-MH segment (lowest local-id, single-member bond) and its server.
+#   2. Baseline: zebra ES state from both peers decides the mode. Neither in
+#      LACP bypass: exactly one DF. Both in bypass, same ESI: the server bond's
+#      active slave must map (server LLDP) to <member> on one peer. Anything
+#      else (missing state, one-sided bypass, ESI mismatch): no link change, FAIL.
+#      The server pings a second server.
+#   3. Start a 5 pps timestamped ping stream on the server.
+#   4. `ip link set <member> down` (kernel only: no NVUE change, no save) on the
+#      DF, or for bypass on the peer carrying the bond's active slave.
+#      Only on explicit Air opt-in, a bypass segment also needs the matching
+#      host slave administratively down: VX switch shutdown alone leaves its carrier up.
+#   5. Observe DF re-election or the active-backup host switching slaves.
+#   6. `ip link set <member> up`; expect the original DF back (bypass: bond0
+#      fully up, active slave as its failback policy dictates) within
+#      the observation window and every configured segment present again.
+#   7. The link-up guard runs on every exit path.
+# Bypass mode checks active-backup failover only; DF checks report N/A.
+# The verdict and bounds are scripts/evpn_mh_failover_eval.py (offline-tested).
+# No EVPN-MH pair in the configs -> N/A, pass.
+#
+# Usage: make validate-mh-failover ARCH=<arch> [SITE=<site>]
+# On an Air test site, add ANSIBLE_ARGS="-e mh_air_paired=true".
+
+- name: Validate EVPN-MH failover and recovery
+  hosts: jump
+  gather_facts: false
+  vars:
+    configs_dir: "{{ playbook_dir }}/../output/{{ arch }}/{{ site | default('default') }}/configs"
+    evaluator: "{{ playbook_dir }}/../scripts/evpn_mh_failover_eval.py"
+    report_base: "{{ report_file | default('/tmp/evpn-mh-failover.txt') | regex_replace('\\.txt$', '') }}"
+
+  tasks:
+    - name: Plan the failover segment from the generated configs
+      command: python3 "{{ evaluator }}" plan "{{ configs_dir }}"
+      register: plan_out
+      changed_when: false
+      delegate_to: localhost
+      run_once: true
+
+    - name: No EVPN-MH segment pair in this arch
+      when: plan_out.stdout | trim == 'NONE'
+      block:
+        - name: Write N/A report
+          copy:
+            content: "EVPN-MH failover: N/A (no switch pair shares an EVPN-MH segment)\nRESULT|PASS|n/a\n"
+            dest: "{{ report_base }}.txt"
+          delegate_to: localhost
+          run_once: true
+
+        - name: End play (N/A)
+          meta: end_play
+
+    - name: Resolve plan, server and ping target
+      set_fact:
+        mh: "{{ plan_out.stdout | from_json }}"
+        mh_server_ip: "{{ hostvars[(plan_out.stdout | from_json).server].ansible_host }}"
+        mh_target: >-
+          {{ (devices | dict2items
+              | rejectattr('key', 'equalto', (plan_out.stdout | from_json).server)
+              | selectattr('value.bond_ip', 'defined')
+              | first).value.bond_ip.split('/')[0] }}
+      delegate_to: localhost
+      run_once: true
+
+    - name: "Progress — controlled EVPN-MH failover"
+      debug:
+        msg: >-
+          Failover on {{ mh.bond }} across {{ mh.switches | length }} ES peers ({{ mh.member }}, local-id {{ mh.local_id }}, server {{ mh.server }})
+          between {{ mh.switches | join(' and ') }}. This runs as ONE quiet step of up to
+          {{ ((mh.bounds.df_reelection_s + mh.bounds.recovery_s) * 2 + 120) | int }}s — silence here is expected, not a hang.
+      run_once: true
+
+    - name: Ensure sshpass is present on the jump
+      block:
+        - name: Check sshpass
+          command: which sshpass
+          register: sshpass_check
+          changed_when: false
+          failed_when: false
+
+        - name: Install sshpass
+          package:
+            name: sshpass
+            state: present
+          become: true
+          when: sshpass_check.rc != 0
+
+    - name: Copy the evaluator to the jump
+      copy:
+        src: "{{ evaluator }}"
+        dest: /tmp/evpn_mh_failover_eval.py
+        mode: "0755"
+
+    - name: Run the controlled failover and recovery (fan-out from jump)
+      shell: |
+        set -u
+        IFS= read -r SWPW; IFS= read -r SRVPW
+        O="-o StrictHostKeyChecking=no -o ConnectTimeout=10 -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+        EV=/tmp/evpn_mh_failover_eval.py
+        W=$(mktemp -d /tmp/mhfo.XXXXXX)
+        A={{ mh.switches[0] }}; B={{ mh.switches[1] }}
+        declare -A IP=([$A]={{ hostvars[mh.switches[0]].ansible_host }} [$B]={{ hostvars[mh.switches[1]].ansible_host }})
+        declare -A EXP=([$A]={{ mh.es_expected[mh.switches[0]] }} [$B]={{ mh.es_expected[mh.switches[1]] }})
+        BOND={{ mh.bond }}; MEMBER={{ mh.member }}; SRV={{ mh_server_ip }}; TGT={{ mh_target | trim }}
+        DFB={{ mh.bounds.df_reelection_s | int }}; RECB={{ mh.bounds.recovery_s | int }}
+        MFB={{ mh.bounds.member_failover_s | int }}
+        AIR_PAIRED={{ 1 if mh_air_paired | default(false) | bool else 0 }}
+        TAIL={{ mh.bounds.tail_s | int }}; N={{ mh.bounds.ping_count | int }}
+        now() { date +%s.%N; }
+        since() { awk -v a="$1" -v b="$(now)" 'BEGIN{printf "%.1f", b-a}'; }
+        sw() { local h=$1; shift; SSHPASS="$SWPW" timeout 30 sshpass -e ssh $O cumulus@"${IP[$h]}" "$@" </dev/null; }
+        swsudo() { local h=$1; shift; printf '%s\n' "$SWPW" | SSHPASS="$SWPW" timeout 30 sshpass -e ssh $O cumulus@"${IP[$h]}" "sudo -S -p '' $*"; }
+        srv() { SSHPASS="$SRVPW" timeout 60 sshpass -e ssh $O ubuntu@"$SRV" "$@" </dev/null; }
+        esi() { sw "$1" 'nv show evpn multihoming esi -o json' > "$W/$2-$1.json" 2>/dev/null || : > "$W/$2-$1.json"; }
+        esd() { swsudo "$1" "vtysh -c 'show evpn es detail json'" > "$W/$2-$1-es.json" 2>/dev/null || : > "$W/$2-$1-es.json"; }
+        dfnow() { esi $A "$1"; esi $B "$1"; python3 $EV df $BOND $A="$W/$1-$A.json" $B="$W/$1-$B.json"; }
+        bnow() { srv 'cat /proc/net/bonding/bond0' > "$W/poll-bond.txt" 2>&1; python3 $EV "$@" "$W/poll-bond.txt"; }
+        host() { srv 'cat /proc/net/bonding/bond0' > "$W/$1-bond.txt" 2>&1; srv "ping -c $N -i 0.2 -W 1 $TGT" > "$W/$1-ping.txt" 2>&1; }
+        link() { sw "$DF" "ip -br link show $MEMBER" 2>/dev/null | awk '{print $2}' > "$W/$1-link.txt"; }
+        PAIRED=0; ARMED=0; RESTORE_RC=1; DF=""; BACTIVE=""; STREAM_DIR=""
+        DOWN_AT=""; UP_AT=""; EL_DOWN=""; EL_UP=""; STREAM_START=""; STREAM_END=""
+        DOWN_RC=""; UP_RC=""; ABORT=""; ES_OK=""; PEER=""; MODE=""
+
+        # IFF_UP is the admin flag, independent of the carrier/MII state in bond0.
+        admin() {
+          local side=$1 flags
+          if [ "$side" = host ]; then flags=$(srv "cat /sys/class/net/$BACTIVE/flags")
+          else flags=$(sw "$DF" "cat /sys/class/net/$MEMBER/flags"); fi
+          if ! [[ "$flags" =~ ^0x[[:xdigit:]]+$ ]]; then echo UNKNOWN
+          elif (( flags & 1 )); then echo UP; else echo DOWN; fi
+        }
+        snapshot_admin() {
+          admin host > "$W/$1-host-admin"
+          admin switch > "$W/$1-switch-admin"
+        }
+        both_admin() {
+          [ "$(cat "$W/$1-host-admin")" = "$2" ] && [ "$(cat "$W/$1-switch-admin")" = "$2" ]
+        }
+
+        # Always restore both endpoints after a partial paired action. Only arm
+        # once we have verified that both were administratively up at baseline.
+        set_links() {
+          local state=$1 switch_rc host_rc
+          swsudo "$DF" ip link set "$MEMBER" "$state" >/dev/null 2>&1
+          switch_rc=$?
+          if [ "$PAIRED" != 1 ]; then return "$switch_rc"; fi
+          if [ "$state" = down ] && [ "$switch_rc" != 0 ]; then return "$switch_rc"; fi
+          if [ ! -s "$W/switch-$state-ack" ] && [ "$switch_rc" = 0 ]; then srv "date +%s.%N" > "$W/switch-$state-ack"; fi
+          srv "sudo -n ip link set dev $BACTIVE $state && date +%s.%N" > "$W/host-current-ack" 2>/dev/null
+          host_rc=$?
+          if [ ! -s "$W/host-$state-ack" ] && [ "$host_rc" = 0 ]; then cp "$W/host-current-ack" "$W/host-$state-ack"; fi
+          [ "$switch_rc" = 0 ] && [ "$host_rc" = 0 ]
+        }
+        guard() {
+          [ "$ARMED" = 1 ] || return 0
+          if [ "$PAIRED" = 1 ]; then
+            RESTORE_RC=1
+            for attempt in 1 2; do
+              set_links up
+              snapshot_admin guard
+              if both_admin guard UP; then RESTORE_RC=0; break; fi
+            done
+          else set_links up; RESTORE_RC=$?; fi
+          if [ "$RESTORE_RC" = 0 ]; then ARMED=0; fi
+        }
+        stop_stream() {
+          [ -z "$STREAM_DIR" ] || srv "test ! -s $STREAM_DIR/pid || kill -INT \$(cat $STREAM_DIR/pid)" >/dev/null 2>&1
+        }
+        cleanup() {
+          guard
+          stop_stream
+          if [ "$ARMED" = 0 ]; then rm -rf "$W"; fi
+        }
+        trap cleanup EXIT
+        trap 'exit 130' HUP INT TERM
+
+        BDF=$(dfnow baseline); esd $A baseline; esd $B baseline; host baseline
+        srv 'sudo -n lldpctl 2>/dev/null || lldpctl' > "$W/baseline-lldp.txt" 2>/dev/null
+        PRE=$(python3 $EV precheck $BOND $MEMBER $N "$W/baseline-bond.txt" "$W/baseline-ping.txt" "$W/baseline-lldp.txt" \
+              $A="$W/baseline-$A.json,$W/baseline-$A-es.json" $B="$W/baseline-$B.json,$W/baseline-$B-es.json")
+        case "$PRE" in
+          "OK df") MODE=df; DF=$BDF ;;
+          "OK bypass "*) MODE=bypass; DF=${PRE#OK bypass } ;;
+        esac
+        exercise_link() {
+          [ -n "$MODE" ] && [ -n "$DF" ] && [ "$DF" != NONE ] || return
+          PEER=$([ "$DF" = "$A" ] && echo $B || echo $A)
+          BACTIVE=$(python3 $EV active "$W/baseline-bond.txt")
+          if [ "$AIR_PAIRED" = 1 ] && [ "$MODE" = bypass ]; then
+            PAIRED=1
+            if ! [[ "$BACTIVE" =~ ^[[:alnum:]_][[:alnum:]_.-]{0,14}$ ]]; then
+              ABORT="invalid host member name"; return
+            fi
+            snapshot_admin baseline
+            if ! both_admin baseline UP; then ABORT="paired endpoints must initially be administratively up"; return; fi
+          fi
+          # iputils ping -w may exit on a network error. Bound its lifetime
+          # independently so the same stream can measure both loss and recovery.
+          STREAM_DIR=$(srv 'mktemp -d /tmp/era-mhfo.XXXXXXXX')
+          if ! [[ "$STREAM_DIR" =~ ^/tmp/era-mhfo\.[[:alnum:]]+$ ]]; then
+            STREAM_DIR=""; ABORT="could not allocate echo stream directory"; return
+          fi
+          STREAM_START=$(srv "date +%s.%N")
+          stream_cmd="echo \$\$ > $STREAM_DIR/pid; exec ping -n -D -i 0.2 -W 1 $TGT"
+          if ! srv "nohup timeout --signal=INT --kill-after=3 900 sh -c '$stream_cmd' > $STREAM_DIR/stream.txt 2>&1 </dev/null &"; then
+            ABORT="could not start echo stream"; return
+          fi
+          sleep 30
+
+          if [ "$MODE" = bypass ]; then
+            # Recheck active-member mapping after the baseline ping warm-up.
+            srv 'cat /proc/net/bonding/bond0' > "$W/current-bond.txt"
+            srv 'sudo -n lldpctl 2>/dev/null || lldpctl' > "$W/current-lldp.txt"
+            current=$(python3 $EV precheck $BOND $MEMBER $N "$W/current-bond.txt" "$W/baseline-ping.txt" "$W/current-lldp.txt" \
+                      $A="$W/baseline-$A.json,$W/baseline-$A-es.json" $B="$W/baseline-$B.json,$W/baseline-$B-es.json")
+            if [ "$current" != "OK bypass $DF" ] || [ "$(python3 $EV active "$W/current-bond.txt")" != "$BACTIVE" ]; then
+              ABORT="active host member or LLDP mapping changed before disruption"; return
+            fi
+          fi
+          if ! srv "kill -0 \$(cat $STREAM_DIR/pid)"; then ABORT="echo stream ended before disruption"; return; fi
+
+          DOWN_AT=$(srv 'date +%s.%N'); T0=$(now); ARMED=1
+          set_links down; DOWN_RC=$?
+          if [ "$PAIRED" = 1 ]; then
+            snapshot_admin down
+            both_admin down DOWN || DOWN_RC=1
+          fi
+          if [ "$DOWN_RC" != 0 ]; then ABORT="fault injection did not take the target link down"; return; fi
+          if [ "$MODE" = bypass ]; then
+            while [ "$(since $T0 | cut -d. -f1)" -lt $((MFB * 2)) ]; do
+              NOW=$(bnow active); [ "$NOW" != NONE ] && [ "$NOW" != "$BACTIVE" ] && { EL_DOWN=$(since $T0); break; }
+              sleep 1
+            done
+          else
+            while [ "$(since $T0 | cut -d. -f1)" -lt $((DFB * 2)) ]; do
+              [ "$(dfnow down)" = "$PEER" ] && { EL_DOWN=$(since $T0); break; }
+              sleep 2
+            done
+          fi
+          esi $A down; esi $B down
+          link down; host down
+          sleep 10
+
+          UP_AT=$(srv 'date +%s.%N'); T0=$(now)
+          set_links up; UP_RC=$?
+          if [ "$PAIRED" = 1 ]; then snapshot_admin restored; fi
+          if [ "$MODE" = bypass ]; then
+            while [ "$(since $T0 | cut -d. -f1)" -lt $((RECB * 2)) ]; do
+              [ "$(bnow bond-recovered "$W/baseline-bond.txt")" = OK ] && { EL_UP=$(since $T0); break; }
+              sleep 1
+            done
+            sleep 2
+          else
+            while [ "$(since $T0 | cut -d. -f1)" -lt $((RECB * 2)) ]; do
+              [ "$(dfnow restored)" = "$DF" ] && { EL_UP=$(since $T0); break; }
+              sleep 2
+            done
+          fi
+          esi $A restored; esi $B restored
+          link restored; host restored
+          ES_OK=$(python3 $EV es-count "${EXP[$DF]}" "$W/restored-$DF.json" | cut -d' ' -f1)
+
+          sleep $((TAIL + 5))
+        }
+        exercise_link
+        guard
+        if [ -n "$STREAM_DIR" ]; then
+          stop_stream
+          STREAM_END=$(srv "date +%s.%N")
+          sleep 2
+          srv "cat $STREAM_DIR/stream.txt" > "$W/stream.txt" 2>/dev/null
+          srv "rm -f $STREAM_DIR/pid $STREAM_DIR/stream.txt && rmdir $STREAM_DIR" >/dev/null 2>&1
+          STREAM_DIR=""
+        fi
+        # If restoration needed another attempt, include its verified state
+        # in the record. The EXIT guard retains its scratch until restoration.
+        guard
+
+        PAIRED="$PAIRED" BACTIVE="$BACTIVE" ABORT="$ABORT" DOWN_RC="$DOWN_RC" UP_RC="$UP_RC" STREAM_START="$STREAM_START" STREAM_END="$STREAM_END" \
+        W="$W" A="$A" B="$B" DF="$DF" PEER="$PEER" MODE="$MODE" EL_DOWN="$EL_DOWN" EL_UP="$EL_UP" ES_OK="$ES_OK" \
+        DOWN_AT="$DOWN_AT" UP_AT="$UP_AT" RESTORE_RC="$RESTORE_RC" PRE="$PRE" BDF="$BDF" python3 - <<'PY'
+        import json, os
+        e = os.environ; w = e["W"]
+        r = lambda n: open(os.path.join(w, n)).read() if os.path.exists(os.path.join(w, n)) else ""
+        def phase(p, **extra):
+            d = {e["A"]: r(f"{p}-{e['A']}.json"), e["B"]: r(f"{p}-{e['B']}.json"),
+                 "bond": r(f"{p}-bond.txt"), "ping": r(f"{p}-ping.txt")}
+            if p == "baseline":
+                d["es"] = {e["A"]: r(f"baseline-{e['A']}-es.json"), e["B"]: r(f"baseline-{e['B']}-es.json")}
+                d["lldp"] = r("baseline-lldp.txt")
+            d.update(extra)
+            return d
+        seg = {"df": e["DF"] or e["BDF"], "peer": e["PEER"], "bond": {{ mh.bond | to_json }}, "member": {{ mh.member | to_json }},
+               "local_id": {{ mh.local_id }}, "server": {{ mh.server | to_json }}, "target": {{ mh_target | trim | to_json }}}
+        opt = lambda key, convert: convert(e[key]) if e[key] else None
+        pair = e["PAIRED"] == "1"
+        if e["MODE"]:
+            seg.update(mode=e["MODE"], df="" if e["MODE"] == "bypass" else e["DF"], down_on=e["DF"])
+        record = {"segment": seg, "bounds": {{ mh.bounds | to_json }}, "baseline": phase("baseline")}
+        if e["DOWN_RC"]:
+            record["restore_rc"] = int(e["RESTORE_RC"])
+        if pair:
+            seg["fault"] = "paired administrative down"
+            record["diagnostic"] = {
+                "fault": seg["fault"], "host_member": e["BACTIVE"],
+                "down_rc": opt("DOWN_RC", int), "up_rc": opt("UP_RC", int),
+                "admin_states": {p: {s: r(f"{p}-{s}-admin").strip() for s in ("host", "switch")}
+                                 for p in ("baseline", "down", "restored", "guard")},
+                "endpoint_ack_times_on_host_clock": {f"{s}-{a}-ack": r(f"{s}-{a}-ack").strip()
+                                                     for s in ("host", "switch") for a in ("down", "up")},
+            }
+        if e["ABORT"] or not e["MODE"] or not e["DF"]:
+            record["aborted"] = e["ABORT"] or ("baseline unfit, no link changed: " + e["PRE"])
+        else:
+            record.update(
+                down=phase("down", transition_observed=bool(e["EL_DOWN"]), elapsed_s=opt("EL_DOWN", float),
+                           link=r("down-link.txt").strip()),
+                restored=phase("restored", transition_observed=bool(e["EL_UP"]), elapsed_s=opt("EL_UP", float),
+                               link=r("restored-link.txt").strip(), es_count_ok=e["ES_OK"] == "OK"),
+                events={"down_at": opt("DOWN_AT", float), "up_at": opt("UP_AT", float),
+                        "stream_start": opt("STREAM_START", float), "stream_end": opt("STREAM_END", float)},
+                stream=r("stream.txt"),
+            )
+        print(json.dumps(record))
+        PY
+      args:
+        executable: /bin/bash
+        stdin: "{{ switch_password }}\n{{ server_ansible_password }}"
+      register: mhfo
+      changed_when: true
+      failed_when: false
+      timeout: 1500
+      no_log: true
+      run_once: true
+
+    - name: Save the failover record
+      copy:
+        content: "{{ mhfo.stdout | default('{}') }}\n"
+        dest: "{{ report_base }}.json"
+      delegate_to: localhost
+      run_once: true
+
+    - name: Evaluate the record
+      command: python3 "{{ evaluator }}" evaluate "{{ report_base }}.json"
+      register: verdict
+      changed_when: false
+      failed_when: false
+      delegate_to: localhost
+      run_once: true
+
+    - name: Write report file
+      copy:
+        content: "EVPN-MH failover  arch={{ arch | default('?') }}  site={{ site | default('?') }}\n{{ verdict.stdout }}\n"
+        dest: "{{ report_base }}.txt"
+      delegate_to: localhost
+      run_once: true
+
+    - name: Print verdict
+      debug:
+        msg: "{{ verdict.stdout_lines }}"
+      run_once: true
+
+    - name: Fail the run if any check reported FAIL
+      fail:
+        msg: "EVPN-MH failover FAILED — see {{ report_base }}.txt / .json"
+      when: verdict.rc != 0
+      run_once: true

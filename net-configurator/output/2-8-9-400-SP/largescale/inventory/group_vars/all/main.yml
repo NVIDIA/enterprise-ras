@@ -19,7 +19,7 @@ ntp_association_types:
   2.cumulusnetworks.pool.ntp.org: server
   3.cumulusnetworks.pool.ntp.org: server
 common:
-  oob_network: 192.168.200.0/24
+  oob_network: 192.168.200.0/22
   oob_gateway: 192.168.200.1
   oob_vlan: 200
   oob_vrf: OOB
@@ -8171,12 +8171,12 @@ infra_addresses:
     ext-storage-01: 172.20.0.79
     ext-storage-02: 172.20.0.80
   oob:
-  - subnet: 192.168.200.0/24
+  - subnet: 192.168.200.0/22
     gateway: 192.168.200.1
     utility: 192.168.200.78
 ztp_allow_subnets:
 - 172.20.0.0/24
-- 192.168.200.0/24
+- 192.168.200.0/22
 inter_vrf_dhcp_listen_iface: eth2
 inter_vrf_dhcp_scopes:
 - vlan_id: 400

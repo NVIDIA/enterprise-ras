@@ -13,12 +13,12 @@ from excel_parser import _WM_HEADER_ALIASES
 def test_z_side_headers_are_accepted_aliases():
     assert "system name (z)" in _WM_HEADER_ALIASES["switch_name"]
     assert "port (z)" in _WM_HEADER_ALIASES["switch_port"]
-    # NOTE: the table has 9 logical names and no B-side "port side" entry.
+    # NOTE: the table has 10 logical names (port_disabled: ADR-0143) and no B-side "port side" entry.
     # Do not invent `switch_port_side` — verify against the live table.
     assert set(_WM_HEADER_ALIASES) == {
         "display_in_air", "system_role", "system_name", "nic_port",
         "port_side", "network_profile", "switch_role", "switch_name",
-        "switch_port",
+        "switch_port", "port_disabled",
     }
 
 

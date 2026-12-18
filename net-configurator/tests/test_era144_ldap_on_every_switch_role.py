@@ -32,8 +32,6 @@ LDAP_LINES = (
     "nv set system aaa authentication order local ldap",
     "nv set system aaa ldap vrf mgmt",
     "nv set system aaa ldap base-dn ",
-    "nv set system aaa ldap bind-dn ",
-    "nv set system aaa ldap secret ",
     "nv set system aaa ldap server ",
 )
 
@@ -123,3 +121,24 @@ def test_ldap_disabled_renders_no_ldap_anywhere(tmp_path):
         text = p.read_text()
         assert "aaa ldap" not in text, p.name
         assert "nv set system aaa authentication order local\n" in text, p.name
+
+
+@pytest.mark.parametrize("role", sorted(TEMPLATES))
+def test_no_switch_template_stores_an_ldap_bind_credential(role):
+    """ERA-219 / ADR-0168: switches bind anonymously for lookup only."""
+    src = TEMPLATES[role].read_text()
+    for needle in ("nv set system aaa ldap bind-dn", "nv set system aaa ldap secret",
+                   "ldap.root_dn", "ldap.admin_password"):
+        assert needle not in src, f"{role}: {needle}"
+
+
+@pytest.mark.parametrize("role", sorted(TEMPLATES))
+def test_every_switch_template_clears_a_previously_stored_ldap_bind_credential(role):
+    """ERA-219 / ADR-0168 (Greptile P1 on !408): every delivery path stages on top of
+    the existing config, so a switch deployed with the old templates keeps its
+    bind-dn and RootDN secret unless the new config unsets them."""
+    src = TEMPLATES[role].read_text()
+    block = src[src.index("nv set system aaa ldap vrf mgmt"):]
+    block = block[:block.index("{% endif %}\n{% endif %}")]
+    for line in ("nv unset system aaa ldap bind-dn\n", "nv unset system aaa ldap secret\n"):
+        assert src.count(line) == 1 and line in block, f"{role}: {line!r}"

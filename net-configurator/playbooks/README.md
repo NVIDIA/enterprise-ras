@@ -130,6 +130,20 @@ make validate-oob-bgp ARCH=2-8-5-200
 make validate-servers ARCH=2-8-5-200
 ```
 
+#### `validate-lldp.yml` — LLDP Neighbours vs Wire Map
+
+**Purpose**: Cabling check on its own, with fresh LLDP data every run.
+`lldp_links=hosts` reads `lldpctl` on every server (switch-to-host);
+`lldp_links=switches` reads `nv` LLDP on every switch (switch-to-switch,
+no servers needed). Same comparison as `validate-servers`
+(`tasks/lldp-wiremap-check.yml`).
+
+```bash
+make validate-lldp-hosts ARCH=2-8-5-200
+make validate-lldp-switches ARCH=2-8-5-200            # Air or physical from the workbook's Deploy in Air
+make validate-lldp-switches ARCH=2-8-5-200 on_air=no   # override: physical expectations (ON_AIR=0/1, any case)
+```
+
 #### `validate-ping-matrix.yml` — Server-to-Server Ping Matrix
 
 **Purpose**: Full server-to-server ping matrix across all VLANs
@@ -150,8 +164,12 @@ concurrent SSH sessions, so a large arch cannot starve the tail of the loop.
 
 If `switch_ansible_password` already works, the playbook skips the
 password-change step and does copy / run generated CLI / stage
-`nv set system aaa user … password` (last, so apply cannot drop
-Linux SSH) / `nv config apply` / confirm.
+`nv set system aaa user … password` (last) / `nv config apply` / confirm.
+The stage is skipped only when a check as root confirms that `/etc/shadow`
+already verifies the password (checked with the password on stdin; ADR-0078
+D7d): NVUE refuses to re-stage the current password. Every other outcome,
+including a check that cannot run, stages it, and then the password is in
+the switch's argv while that `nv set` runs.
 
 If it does not (brand-new Cumulus `cumulus`, or an expired first-login
 password), it completes that forced change from
@@ -161,6 +179,17 @@ password), it completes that forced change from
 
 ```bash
 make push-switch-configs ARCH=2-8-5-200
+```
+
+#### `ext-storage-node-shell.yml` — Root Shell on an Ext-Storage Node
+
+**Purpose**: Run one remediation script as root on an ext-storage node through
+the Air jump. Called by `scripts/fix-ext-storage-frr.py`, not directly. The
+node password reaches the jump on module stdin in a `no_log` task (ADR-0145);
+a second task prints the node's output base64-wrapped for the script.
+
+```bash
+make fix-ext-storage ARCH=2-8-5-200
 ```
 
 ---
@@ -220,6 +249,10 @@ make switch-ztp-deploy
 
 For existing configured switches or manual control:
 
+On NVIDIA Air (Cumulus VX), change `nv set router bfd offload enabled` to
+`nv set router bfd offload disabled` in the copied file first: VX has no BFD
+offload and rejects the whole apply (ADR-0170). The other paths do this for you.
+
 ```bash
 # 1. Generate configurations
 make generate ARCH=2-8-5-200
@@ -259,8 +292,10 @@ make ztp-update ARCH=2-8-5-200
 | `validate-switch-health.yml` | Switch operational health (apply/BGP/EVPN/interfaces) | `make validate-switch-health` |
 | `validate-oob-bgp.yml` | OOB↔CSL BGP Established check | `make validate-oob-bgp` |
 | `validate-servers.yml` | Server bonds/VLANs/LLDP/connectivity | `make validate-servers` |
+| `validate-lldp.yml` | LLDP neighbours vs Wire Map (switch-to-host / switch-to-switch) | `make validate-lldp-hosts` / `make validate-lldp-switches` |
 | `validate-ping-matrix.yml` | Server-to-server ping matrix | `make validate-ping-matrix` |
 | `push-switch-configs.yml` | Push NVUE configs to switches (bootstraps factory/expired password if needed) | `make push-switch-configs` |
+| `ext-storage-node-shell.yml` | Root shell on an ext-storage node via the jump (called by `fix-ext-storage-frr.py`) | `make fix-ext-storage` |
 | `restart-ldap-switches.yml` | Restart LDAP (via OOB) | `make restart-ldap` |
 | `restart-ldap-switches-direct.yml` | Restart LDAP (direct) | `make restart-ldap-direct` |
 | `setup-status-page.yml` | Status / validation-report page | *(pipeline)* |

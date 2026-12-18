@@ -35,6 +35,18 @@ LOOPBACKS_SHEET_NAME = "Loopbacks & ASNs"
 SWP_PORT_RE = re.compile(r'^swp(\d+)(?:s(\d+))?$', re.IGNORECASE)
 
 
+def canonical_swp_port(value):
+    """`SWP58S0` -> `swp58s0`, the spelling every generator compares.
+
+    Wiremap readers apply this at the read boundary (ERA-217) so a port the
+    validator accepts is never dropped or duplicated downstream for its case.
+    Anything that is not an `SWP_PORT_RE` token is returned unchanged.
+    """
+    if isinstance(value, str) and SWP_PORT_RE.match(value.strip()):
+        return value.strip().lower()
+    return value
+
+
 def parse_swp_port(port_str):
     """Parse a switch port token into ``(base_num, sub_port_or_None)``.
 
@@ -327,6 +339,10 @@ def classify_net_profile(net_profile: str) -> str:
     return 'unknown'
 
 
+# A switch-style port name; never a host NIC in a published workbook (ERA-209).
+SWP_HOST_PORT_RE = re.compile(r"^swp\d+(s\d+)?$")
+
+
 def build_interface_map(rows, node_name: str) -> dict:
     """Build per-node interface-to-profile mapping from Wire Map rows.
 
@@ -484,9 +500,12 @@ def build_interface_map(rows, node_name: str) -> dict:
         # The interface on this side is switch_port
         switch_port = r.get('switch_port', '') or ''
         m = re.search(r"eth(\d+)", switch_port)
-        if not m:
+        if m:
+            iface = f"eth{m.group(1)}"
+        elif switch_port and not SWP_HOST_PORT_RE.match(switch_port):
+            iface = next_eth()
+        else:
             continue
-        iface = f"eth{m.group(1)}"
 
         if iface not in seen_ifaces:
             seen_ifaces.add(iface)
@@ -494,21 +513,6 @@ def build_interface_map(rows, node_name: str) -> dict:
             result[profile].append(iface)
 
     return dict(result)
-
-
-_PLANE_RE = re.compile(r'-plane(\d+)(?:-|$)')
-
-
-def plane_for_switch(switch_hostname: str) -> str | None:
-    """Extract plane name from a switch hostname.
-
-    'gsl-plane2-01' -> 'plane2'
-    'oob-switch-01' -> None
-    """
-    if not switch_hostname:
-        return None
-    m = _PLANE_RE.search(switch_hostname)
-    return f'plane{m.group(1)}' if m else None
 
 
 def build_nic_destinations(rows, node_name: str) -> dict:
@@ -522,7 +526,7 @@ def build_nic_destinations(rows, node_name: str) -> dict:
         {iface: {'dst_switch': str, 'dst_port': str, 'profile': str}, ...}
 
     Used by the parser to determine which plane a GPU NIC belongs to
-    (via plane_for_switch() on dst_switch).
+    (from the Function of dst_switch).
     """
     # Pre-scan explicit ethN (A side then B side) — identical to build_interface_map
     explicit_eth = set()
@@ -644,9 +648,12 @@ def build_nic_destinations(rows, node_name: str) -> dict:
             continue
         switch_port = r.get('switch_port', '') or ''
         m = re.search(r"eth(\d+)", switch_port)
-        if not m:
+        if m:
+            iface = f"eth{m.group(1)}"
+        elif switch_port and not SWP_HOST_PORT_RE.match(switch_port):
+            iface = next_eth()
+        else:
             continue
-        iface = f"eth{m.group(1)}"
         if iface not in result:
             result[iface] = {
                 'dst_switch': r.get('system_name', ''),

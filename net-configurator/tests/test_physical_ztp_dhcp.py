@@ -30,14 +30,11 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
+import isolated_tree  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent
 ARCH = "2-4-3-200"
 AIR_ONLY_INFRA = {"oob-server-01", "external-conn"}
-_COPY_IGNORE = shutil.ignore_patterns(
-    "output", "archive", ".git", ".venv*", "__pycache__", "*.pyc",
-    ".pytest_cache", ".era-secrets", "legacy",
-)
 ANSIBLE_PLAYBOOK = shutil.which("ansible-playbook") or str(Path(sys.executable).parent / "ansible-playbook")
 
 
@@ -63,8 +60,8 @@ def _groups(hosts_text):
 
 
 def _site(tmp_path, deploy_in_air, oob_mode):
-    dst = tmp_path / "nc"
-    shutil.copytree(NC, dst, ignore=_COPY_IGNORE)
+    dst = isolated_tree.context_tree(tmp_path)
+    isolated_tree.seed_site(dst, ARCH)
     xlsx = dst / "input" / ARCH / "default" / f"{ARCH}.xlsx"
     wb = openpyxl.load_workbook(xlsx)
     workbook_access.set_setting(wb, "deploy_in_air", "Yes" if deploy_in_air else "No")
@@ -164,3 +161,91 @@ def test_air_site_keeps_its_air_mgmt_ztp_interface(tmp_path, oob_mode):
     main = yaml.safe_load((inv / "group_vars" / "all" / "main.yml").read_text())
     assert main["ztp_interfaces"][0]["purpose"] == "air-mgmt"
     assert main["air_mgmt_subnet"] in main["ztp_allow_subnets"]
+
+
+def _fragmented_site(oob_mode):
+    """13 hosts with three physical OOB clients each and a 38-address largest gap."""
+    settings = {"deploy_in_air": "No", "oob_uplink_mode": oob_mode}
+    vlans = [{"name": "OOB", "id": 200, "vni": 285200, "vrf": "OOB",
+              "subnet": "192.168.200.0/25", "gateway": "192.168.200.1"}]
+    nodes = [{"role": "OOB Switch", "name": "oob-switch-01", "category": "oob-switch",
+              "status": "Active", "mgmt_ip": "192.168.200.10", "oob_vlan": "200"}]
+    if oob_mode == "L2":
+        # L2 has no L3 infrastructure reservations at .77 and .100.
+        nodes[0].update(mgmt_ip="192.168.200.77", oob_svi="192.168.200.100")
+    nodes.extend({"name": f"gpu-{i}", "role": "GPU", "category": "gpu", "status": "Active",
+                  "mgmt_ip": f"192.168.200.{i}"} for i in range(26, 39))
+    return settings, vlans, nodes
+
+
+@pytest.mark.parametrize("oob_mode,ztp_ip", [("L3", "192.168.200.100"), ("L2", "192.168.200.78")])
+def test_physical_fragmented_pool_survives_inventory_and_render(tmp_path, oob_mode, ztp_ip):
+    import excel_parser
+    import validate_excel
+
+    settings, vlans, nodes = _fragmented_site(oob_mode)
+    rows = [{"system_name": node["name"], "nic_port": port, "display_in_air": False,
+             "switch_name": "oob-switch-01"} for node in nodes[1:] for port in ("lom1", "lom2", "dpu")]
+    clients = excel_parser.oob_dhcp_client_count(rows, settings=settings)
+    assert clients == 39
+    plan = excel_parser.plan_infra_addresses(settings, vlans, nodes, oob_dhcp_clients=clients)
+    result = validate_excel.ValidationResult()
+    validate_excel._check_oob_dhcp_pools(plan, clients, result)
+    assert not result.errors, result.errors
+
+    inv = tmp_path / "inventory"
+    inv.mkdir()
+    (inv / "hosts").write_text("localhost ansible_connection=local\n")
+    excel_parser.generate_group_vars(settings, vlans, {}, inv, ARCH, nodes=nodes, wiremap_rows=rows)
+    main = yaml.safe_load((inv / "group_vars" / "all" / "main.yml").read_text())
+    iface, = main["ztp_interfaces"]
+    assert iface["ip"] == ztp_ip
+    _, conf = _render(tmp_path, NC, inv)
+    ranges = re.findall(r"^dhcp-range=interface:eth1,([\d.]+),([\d.]+),12h$", conf, re.M)
+    assert ranges == [("192.168.200.39", "192.168.200.76"), ("192.168.200.101", "192.168.200.101")]
+    assert conf.count("dhcp-option=interface:eth1,239,") == 1
+    assert conf.count("dhcp-option=interface:eth1,3,") == 1
+
+
+@pytest.mark.parametrize("mode", ["L2", "L3"])
+def test_air_ignores_hidden_cables_but_keeps_management_addresses(tmp_path, mode):
+    """The largest free block in this /25 cannot hold 84 physical-only ports."""
+    import excel_parser
+    import validate_excel
+
+    wb = openpyxl.load_workbook(NC / "input" / ARCH / "default" / f"{ARCH}.xlsx")
+    workbook_access.set_setting(wb, "deploy_in_air", "Yes")
+    workbook_access.set_setting(wb, "oob_uplink_mode", mode)
+    workbook_access.set_vlan_subnet(wb, "OOB", "192.168.200.0/25")
+    for sheet, ip in (("Host Data", "ip"), ("Switch Data", "mgmt ip")):
+        ws, cols, first = workbook_access.sheet_table(wb, sheet)
+        for row in range(first, ws.max_row + 1):
+            if str(ws.cell(row, cols[ip]).value).startswith("192.168.200."):
+                ws.cell(row, cols["prefix"]).value = 25
+    xlsx = tmp_path / f"{ARCH}.xlsx"
+    wb.save(xlsx)
+    result = validate_excel.validate_excel(str(xlsx))
+    assert not result.errors, result.errors
+
+    inv = tmp_path / "inventory"
+    excel_parser.process_excel_template(xlsx, inv)
+    main = yaml.safe_load((inv / "group_vars" / "all" / "main.yml").read_text())
+    air, *oob = main["ztp_interfaces"]
+    assert air["network"] == main["air_mgmt_subnet"]
+    assert all("dhcp_extra_ranges" not in iface for iface in main["ztp_interfaces"])
+    if mode == "L2":
+        iface, = oob
+        assert iface["network"] == "192.168.200.0/25"
+        lo, hi = (ipaddress.ip_address(iface[key]) for key in ("dhcp_range_start", "dhcp_range_end"))
+        assert not any(lo <= ipaddress.ip_address(d["eth0_ip"]) <= hi for d in main["devices"].values())
+    else:
+        assert not oob
+
+    # A real management address collision still blocks the same Air workbook.
+    hosts = [row for row in workbook_access.node_rows(wb)
+             if not row["is_switch"] and str(row.get("mgmt_ip")).startswith("192.168.200.")]
+    assert workbook_access.set_node_mgmt_ip(wb, hosts[1]["name"], hosts[0]["mgmt_ip"])
+    collision = tmp_path / "duplicate.xlsx"
+    wb.save(collision)
+    errors = validate_excel.validate_excel(str(collision)).errors
+    assert any(hosts[0]["mgmt_ip"] in str(err) for err in errors), errors

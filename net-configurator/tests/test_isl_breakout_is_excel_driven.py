@@ -19,7 +19,6 @@ it, and it would have surfaced the first time somebody edited the sheet and
 trusted the result.
 """
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -30,13 +29,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
 import yaml
+import isolated_tree  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent
 ARCH = "2-4-5-800"          # has gl + gs planes and an ISL profile
-_COPY_IGNORE = shutil.ignore_patterns(
-    "output", "archive", ".git", ".venv*", "__pycache__", "*.pyc",
-    ".pytest_cache", ".era-secrets", "legacy",
-)
 _PLANE_FILES = ("gl_plane1.yml", "gl_plane2.yml", "gs_plane1.yml",
                 "gs_plane2.yml", "gsl_plane1.yml", "gsl_plane2.yml")
 
@@ -88,8 +84,8 @@ def edited_tree(tmp_path_factory):
     src = NC / "input" / ARCH / "default" / f"{ARCH}.xlsx"
     if not src.exists():
         pytest.skip(f"no workbook for {ARCH}")
-    dst = tmp_path_factory.mktemp("nc") / "nc"
-    shutil.copytree(NC, dst, ignore=_COPY_IGNORE)
+    dst = isolated_tree.context_tree(tmp_path_factory.mktemp("nc"))
+    isolated_tree.seed_site(dst, ARCH)
     _set_isl_breakout(dst / "input" / ARCH / "default" / f"{ARCH}.xlsx", 4)
 
     r = subprocess.run(

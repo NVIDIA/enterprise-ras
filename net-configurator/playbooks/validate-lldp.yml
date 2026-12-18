@@ -1,0 +1,160 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# LLDP neighbours vs the Wire Map, STANDALONE (ERA-80 / ADR-0152).
+#
+# Collects fresh LLDP data on every run (never a previous run's reports) and
+# compares it with the workbook through tasks/lldp-wiremap-check.yml, the
+# same comparison validate-servers.yml runs. Nothing else is checked.
+#
+#   lldp_links=hosts     switch-to-host: `server_validate_probe.sh ... lldp`
+#                        on every server (lldpctl only, no pings)
+#   lldp_links=switches  switch-to-switch: `switch_lldp_probe.sh` on every
+#                        switch (`nv show interface <port> lldp -o json`);
+#                        needs no server provisioned
+#
+# Both reach their targets from the [jump] host, the path every validation
+# playbook uses.
+#
+# Usage:
+#   make validate-lldp-hosts ARCH=<arch> [SITE=<site>]
+#   make validate-lldp-switches ARCH=<arch> [SITE=<site>]
+
+- name: LLDP neighbours vs Wire Map
+  hosts: jump
+  gather_facts: false
+  vars:
+    server_groups: "{{ groups.get('nodes', []) + groups.get('storage', []) + groups.get('support', []) }}"
+    switch_list: "{{ groups.get('switches', []) }}"
+    lldp_targets: "{{ server_groups if lldp_links == 'hosts' else switch_list }}"
+    lldp_raw_dir: "{{ report_dir }}/lldp-{{ lldp_links }}-raw"
+    lldp_report: "{{ report_dir }}/lldp-wiremap-{{ lldp_links }}.txt"
+  tasks:
+    - name: Require lldp_links=hosts|switches and report_dir
+      assert:
+        that:
+          - lldp_links is defined and lldp_links in ['hosts', 'switches']
+          - report_dir is defined
+        fail_msg: "Run via make validate-lldp-hosts / validate-lldp-switches"
+      run_once: true
+
+    - name: Fail early if the inventory has nothing to check
+      fail:
+        msg: "No {{ 'servers' if lldp_links == 'hosts' else 'switches' }} in {{ inventory_dir }}"
+      when: lldp_targets | length == 0
+      run_once: true
+
+    - name: Ensure sshpass is present on the jump
+      block:
+        - name: Check sshpass
+          command: which sshpass
+          register: sshpass_check
+          changed_when: false
+          failed_when: false
+
+        - name: Install sshpass
+          package:
+            name: sshpass
+            state: present
+          become: true
+          when: sshpass_check.rc != 0
+
+    - name: Copy the LLDP probe to the jump
+      copy:
+        src: "{{ playbook_dir }}/../scripts/{{ 'server_validate_probe.sh' if lldp_links == 'hosts' else 'switch_lldp_probe.sh' }}"
+        dest: "/tmp/{{ 'server_validate_probe.sh' if lldp_links == 'hosts' else 'switch_lldp_probe.sh' }}"
+        mode: "0755"
+
+    - name: "Progress — collecting LLDP neighbours in parallel"
+      debug:
+        msg: >-
+          Collecting LLDP neighbours from {{ lldp_targets | length }}
+          {{ 'server(s)' if lldp_links == 'hosts' else 'switch(es)' }} in
+          parallel via the jump. This runs as ONE step and stays quiet until
+          every device returns — silence here is expected, not a hang.
+      run_once: true
+
+    - name: Collect server LLDP in parallel (fan-out of probe calls)
+      shell: |
+        IFS= read -r SSHPASS; export SSHPASS
+        WORK=$(mktemp -d /tmp/lldph.XXXXXX)
+        {% for item in server_groups %}
+        bash /tmp/server_validate_probe.sh '{{ hostvars[item].ansible_host }}' '{{ item }}' '' '' 'unknown' '' lldp > "$WORK/{{ item }}.out" 2>/dev/null &
+        {% endfor %}
+        wait
+        {% for item in server_groups %}
+        echo "@@@SW@@@{{ item }}"
+        cat "$WORK/{{ item }}.out" 2>/dev/null
+        {% endfor %}
+        rm -rf "$WORK"
+      args:
+        stdin: "{{ server_ansible_password }}"
+      register: lldp_hosts_fanout
+      changed_when: false
+      no_log: true
+      when: lldp_links == 'hosts'
+
+    - name: Collect switch LLDP in parallel (fan-out of probe calls)
+      shell: |
+        IFS= read -r SSHPASS; export SSHPASS
+        WORK=$(mktemp -d /tmp/lldps.XXXXXX)
+        {% for sw in switch_list %}
+        bash /tmp/switch_lldp_probe.sh '{{ hostvars[sw].ansible_host }}' '{{ sw }}' > "$WORK/{{ sw }}.out" 2>/dev/null &
+        {% endfor %}
+        wait
+        {% for sw in switch_list %}
+        echo "@@@SW@@@{{ sw }}"
+        cat "$WORK/{{ sw }}.out" 2>/dev/null
+        {% endfor %}
+        rm -rf "$WORK"
+      args:
+        stdin: "{{ switch_password }}"
+      register: lldp_switches_fanout
+      changed_when: false
+      no_log: true
+      when: lldp_links == 'switches'
+
+    # Fresh evidence only: the raw directory and report of an earlier run are
+    # removed before this run's output is written, so a stale capture taken
+    # before recabling can never be compared.
+    - name: Remove the previous run's LLDP raw output and report
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ lldp_raw_dir }}"
+        - "{{ lldp_report }}"
+      delegate_to: localhost
+      run_once: true
+
+    - name: Create the LLDP raw output directory
+      file:
+        path: "{{ lldp_raw_dir }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      run_once: true
+
+    - name: Write this run's per-device LLDP output
+      copy:
+        dest: "{{ lldp_raw_dir }}/{{ 'server-' if lldp_links == 'hosts' else 'switch-' }}{{ item.split('\n')[0] }}.txt"
+        mode: "0644"
+        content: "{{ item.split('\n')[1:] | join('\n') }}\n"
+      loop: "{{ ((lldp_hosts_fanout if lldp_links == 'hosts' else lldp_switches_fanout).stdout | default('')).split('@@@SW@@@') | reject('equalto', '') | list }}"
+      loop_control:
+        label: "{{ item.split('\n')[0] }}"
+      delegate_to: localhost
+      run_once: true
+
+    - name: Cross-check LLDP against the Wire Map
+      import_tasks: tasks/lldp-wiremap-check.yml
+      vars:
+        lldp_devices: "{{ lldp_targets }}"
+        lldp_peers: "{{ switch_list }}"
+
+    - name: Fail on any LLDP mismatch or device not checked
+      fail:
+        msg: "LLDP vs Wire Map ({{ 'switch-to-host' if lldp_links == 'hosts' else 'switch-to-switch' }}) {{ lldp_verdict }} (see {{ lldp_report }})"
+      when: lldp_failed | bool
+      run_once: true

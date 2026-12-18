@@ -49,12 +49,16 @@ input/legacy/
 # alongside its reference output/<arch>/largescale/.
 input/*/*/
 !input/*/default/
+# The one shipped L2 storage example (ADR-0125).
+!input/2-8-9-800/l2-storage/
 !input/*/largescale/
 
 # Non-default output sites. default/ + largescale/ ship as reference output.
 output/*/*/
 !output/*/default/
 !output/*/largescale/
+# The one shipped L2 storage example's reference output (ADR-0125).
+!output/2-8-9-800/l2-storage/
 # Volatile output subdirs (regenerated every run)
 output/*/default/reports/
 output/*/default/topology/node-instructions/
@@ -64,6 +68,8 @@ output/*/default/topology/node-instructions/
 validation-bundle-*.zip
 output/*/largescale/reports/
 output/*/largescale/topology/node-instructions/
+output/2-8-9-800/l2-storage/reports/
+output/2-8-9-800/l2-storage/topology/node-instructions/
 # ERA_DEV_ALLOW_PLACEHOLDER_SECRETS=1 record (ADR-0091) — a local dev run, never reference output.
 output/*/*/DEV-PLACEHOLDER-SECRETS.txt
 

@@ -1,0 +1,32 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# Runs one remediation script as root on an ext-storage node, through the Air
+# jump. Called by scripts/fix-ext-storage-frr.py (`make fix-ext-storage`), which
+# supplies era_node_cmd and sets ERA_EXT_STORAGE_NODE_PW in its environment.
+#
+# The node password reaches the jump-side shell on stdin (ADR-0145). Only a
+# task-level no_log keeps that stdin out of the returned invocation, the -vvv
+# SSH output and the jump's journal, and no_log also hides stdout, so the
+# second task prints stdout and stderr on their own, base64-wrapped for the caller.
+
+- name: Run a root shell on an ext-storage node via the jump
+  hosts: jump
+  gather_facts: false
+  tasks:
+    - name: Run the remediation on the node
+      ansible.builtin.shell:
+        cmd: "{{ era_node_cmd }}"
+        stdin: "{{ lookup('env', 'ERA_EXT_STORAGE_NODE_PW') }}"
+      register: era_node_shell
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Report the node's output
+      ansible.builtin.debug:
+        msg: >-
+          ERA_NODE_RESULT rc={{ era_node_shell.rc | default('none') }}
+          out={{ era_node_shell.stdout | default('') | b64encode }}
+          err={{ era_node_shell.stderr | default('') | b64encode }}

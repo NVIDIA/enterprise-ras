@@ -16,6 +16,7 @@ The expected mode is derivable from the workbook alone — `gpu_planes` is in
 Settings — which is why this test needs no model load and can live inside
 net-configurator without reaching across to data-models.
 """
+import re
 import sys
 from pathlib import Path
 
@@ -24,12 +25,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 import workbook_access  # noqa: E402
+import isolated_tree  # noqa: E402
 
 NC = Path(__file__).resolve().parent.parent
 
 
 def _published_workbooks():
-    for p in sorted(NC.glob("input/*/*/*.xlsx")):
+    for p in isolated_tree.published_workbooks():
         arch, site = p.parts[-3], p.parts[-2]
         if site in ("default", "largescale") and p.stem == arch:
             yield pytest.param(p, id=f"{arch}/{site}")
@@ -38,10 +40,14 @@ def _published_workbooks():
     # not a published workbook, and it has no `Settings` sheet to read a GPU
     # mode from -- including it fails this check on a file that is doing
     # nothing wrong. Same rule as `tests/conftest.legacy_workbooks`.
-    for p in sorted(NC.glob("input/sample-*.xlsx")):
+    for p in isolated_tree.published_workbooks(sites=(), flat=True):
+        if not p.name.startswith("sample-"):
+            continue
         if True:
             yield pytest.param(p, id=p.stem)
-    for p in sorted(NC.glob("input/largescale-*.xlsx")):
+    for p in isolated_tree.published_workbooks(sites=(), flat=True):
+        if not p.name.startswith("largescale-"):
+            continue
         if True:
             yield pytest.param(p, id=p.stem)
 
@@ -62,9 +68,19 @@ def _settings(path):
         wb.close()
 
 
+def _inference_only(path, s):
+    """An ERA-00017 NA workbook has no GPU VLAN, so no GPU mode applies (ADR-0150)."""
+    if str(s.get("inference_only_enabled") or "").strip().lower() != "yes":
+        return False
+    assert re.search(r"-NA$", path.stem), f"{path.name}: inference-only on a non-NA arch"
+    return True
+
+
 @pytest.mark.parametrize("path", list(_published_workbooks()))
 def test_published_workbook_uses_best_gpu_mode(path):
     s = _settings(path)
+    if _inference_only(path, s):
+        return
     mode = str(s.get("gpu_vlan_mode") or "").strip()
     planes = int(_derived(path).get("gpu_planes") or s.get("gpu_planes") or 1)
     expected = "per_rail_per_plane" if planes > 1 else "per_rail"
@@ -77,6 +93,8 @@ def test_published_workbook_uses_best_gpu_mode(path):
 
 @pytest.mark.parametrize("path", list(_published_workbooks()))
 def test_no_published_workbook_uses_single(path):
+    if _inference_only(path, _settings(path)):
+        return
     assert str(_settings(path).get("gpu_vlan_mode") or "").strip() != "single", (
         f"{path.name} ships gpu_vlan_mode=single. `single` remains a supported "
         f"mode, but it must never be the published default.")
@@ -86,9 +104,9 @@ def test_the_check_actually_covers_every_published_workbook():
     """A discovery bug that silently matched nothing would make this file
     pass while checking zero workbooks.
 
-    32 = 16 nested (8 default + 8 largescale) + 8 sample- + 8 largescale-.
+    48 = 24 nested (12 default + 12 largescale) + 12 sample- + 12 largescale-.
     The 8 release/e2e/fixtures workbooks are internal, already compliant,
     and outside net-configurator/ — a test that ships must not reach across
     the public boundary to find them.
     """
-    assert len(list(_published_workbooks())) == 32
+    assert len(list(_published_workbooks())) == 48

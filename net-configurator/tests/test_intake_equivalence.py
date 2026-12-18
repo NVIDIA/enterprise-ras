@@ -174,6 +174,7 @@ def test_intake_nodes_match_legacy_for_every_carried_key(converted_workbook):
 
     legacy_key_union = set().union(*(n.keys() for n in legacy_nodes))
     expected_node_keys = legacy_key_union - NODE_KEYS_NOT_CARRIED_BY_INTAKE
+    expected_intake_keys = expected_node_keys | {'oob_svi'}
     assert expected_node_keys, "legacy node schema minus exclusions is empty -- nothing to compare"
 
     # Per-node key-set check FIRST, and separately from the value check.
@@ -181,15 +182,16 @@ def test_intake_nodes_match_legacy_for_every_carried_key(converted_workbook):
     # SINGLE node missing a key (e.g. one Host Data row with a blank
     # extension column) as long as other nodes still carry it -- only a
     # fleet-wide drop would show up in an aggregate key-union check. This
-    # asserts the full 11-key shape on every node, by name.
+    # asserts the full legacy shape plus intake's optional OOB-in field on
+    # every node, by name.
     key_mismatches = {}
     value_mismatches = {}
     for name, intake_node in intake_by_name.items():
         actual_keys = set(intake_node.keys())
-        if actual_keys != expected_node_keys:
+        if actual_keys != expected_intake_keys:
             key_mismatches[name] = {
-                'missing': sorted(expected_node_keys - actual_keys),
-                'unexpected': sorted(actual_keys - expected_node_keys),
+                'missing': sorted(expected_intake_keys - actual_keys),
+                'unexpected': sorted(actual_keys - expected_intake_keys),
             }
             continue  # wrong shape -- comparing values would be meaningless
         legacy_node = legacy_by_name[name]
@@ -208,13 +210,17 @@ def test_intake_nodes_match_legacy_for_every_carried_key(converted_workbook):
             if key == 'oob_vlan' and not legacy_node.get(key):
                 continue
             value_mismatches.setdefault(name, {})[key] = (intake_node[key], legacy_node.get(key))
+        if intake_node['oob_svi'] is not None:
+            value_mismatches.setdefault(name, {})['oob_svi'] = (
+                intake_node['oob_svi'], None)
 
     assert not key_mismatches, (
         "one or more nodes are missing/adding keys relative to the "
         f"expected {sorted(expected_node_keys)} schema: {key_mismatches}")
     assert not value_mismatches, f"intake nodes diverge from legacy: {value_mismatches}"
 
-    # Guard against vacuity, part 2: 35 nodes, each checked against an
-    # 11-key expected schema -- 385 individual field comparisons above.
+    # Guard against vacuity, part 2: 35 nodes, each checked against the
+    # 11-key legacy schema and the blank OOB-in extension.
     assert len(intake_by_name) == 35
     assert len(expected_node_keys) == 11
+    assert len(expected_intake_keys) == 12

@@ -9,8 +9,8 @@
 #
 # Targets:
 #   L2 OOB mode: [jump] = dhcp-oob (same node as [dhcp]; in non-NOZTP mode
-#     the ztp-server role on [dhcp] already does this — harmless overlap
-#     since the templates render identical content)
+#     the ztp-server role on [dhcp] already does this; the switch configs
+#     are then checked but not published again, see ERA-254 below)
 #   L3 OOB mode: [jump] = utility (a different node from [dhcp]=external-dhcp;
 #     the ztp-server role doesn't touch this host, so this playbook is the
 #     only thing that installs the status page in L3)
@@ -19,6 +19,12 @@
 #   config_output_dir  - path to generated switch configs (so they land
 #                        in /var/www/ztp/configs/ for the dashboard's
 #                        per-switch links)
+#
+# Optional variable:
+#   status_page_configs_served_by_ztp - true when setup-ztp-server.yml has just
+#                        published the configs (switch-ztp-deploy with ZTP on);
+#                        a [dhcp] host then keeps the set the ZTP step served
+#                        (ERA-254)
 
 - name: Install operator status page on the jump host
   hosts: jump
@@ -68,6 +74,46 @@
         - /var/www/ztp/licenses
         - /var/www/ztp/images
 
+    - name: Decide whether the ZTP server step already serves the switch configs here (ERA-254)
+      # On a [dhcp] host the ztp-server role (Step 5 of switch-ztp-deploy) has
+      # already staged, checked and published the provisioning set into
+      # /var/www/ztp/configs; publishing again could replace it. The configs
+      # are still staged and read below, so a bad controller copy fails here too.
+      set_fact:
+        _status_page_publishes_configs: >-
+          {{ not ((status_page_configs_served_by_ztp | default(false) | bool)
+                  and inventory_hostname in (groups['dhcp'] | default([]))) }}
+
+    - name: Stage the switch configs for the status page (ERA-254)
+      file:
+        path: /var/lib/era-status/configs-candidate
+        state: "{{ item }}"
+        mode: '0700'
+      loop: [absent, directory]
+
+    - name: Copy generated switch configs into the staged set
+      # Operator-facing convenience — same files served from /var/www/ztp/
+      # configs/ on dhcp-oob in L2. In L3, switches actually ZTP from
+      # external-dhcp, but having the configs reachable from the status
+      # page matches operator expectations. A missing or unreadable config
+      # fails the play before anything is published.
+      copy:
+        src: "{{ config_output_dir }}/{{ hostvars[item].hostname | default(item) }}-config.sh"
+        dest: "/var/lib/era-status/configs-candidate/{{ hostvars[item].hostname | default(item) }}-config.sh"
+        mode: '0644'
+      loop: "{{ groups['switches'] | default([]) }}"
+      register: _air_configs
+
+    - name: Refuse an empty switch config for the status page (ERA-254)
+      # An empty generated config must not replace a working one.
+      assert:
+        that: (item.size | default(0) | int) > 0
+        fail_msg: "Empty generated config for {{ item.item }}: run make generate first; nothing was published."
+        quiet: true
+      loop: "{{ _air_configs.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+
     - name: Deploy nginx ZTP site config
       template:
         src: ../roles/ztp-server/templates/nginx-ztp.conf.j2
@@ -109,19 +155,50 @@
         - /etc/nginx/.htpasswd
       when: not (status_page_enabled | default(false) | bool)
 
-    - name: Copy generated switch configs to web root
-      # Operator-facing convenience — same files served from /var/www/ztp/
-      # configs/ on dhcp-oob in L2. In L3, switches actually ZTP from
-      # external-dhcp, but having the configs reachable from the status
-      # page matches operator expectations.
+    - name: Serve software BFD to Air (Cumulus VX) switches
+      # Deploy in Air (ERA-48, ip_assignment_mode dhcp): Cumulus VX has no sx_bfd,
+      # so serve software BFD (offload disabled) to VX only (ADR-0170).
+      ansible.builtin.replace:
+        path: "{{ item.dest }}"
+        regexp: '^nv set router bfd offload enabled$'
+        replace: 'nv set router bfd offload disabled'
+      loop: "{{ _air_configs.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when:
+        - item.dest is defined
+        - (hostvars[item.item].ip_assignment_mode | default('')) == 'dhcp'
+
+    - name: Publish the staged switch configs to web root (ERA-254)
       copy:
-        src: "{{ config_output_dir }}/{{ hostvars[item].hostname | default(item) }}-config.sh"
-        dest: "/var/www/ztp/configs/{{ hostvars[item].hostname | default(item) }}-config.sh"
+        src: "{{ item.dest }}"
+        dest: "/var/www/ztp/configs/{{ item.dest | basename }}"
+        remote_src: yes
         mode: '0644'
         owner: www-data
         group: www-data
-      loop: "{{ groups['switches'] | default([]) }}"
-      failed_when: false
+      loop: "{{ _air_configs.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: _status_page_publishes_configs | bool
+
+    - name: Find the switch configs on the status page
+      find:
+        paths: /var/www/ztp/configs
+        patterns: '*-config.sh'
+      register: _published_configs
+      when: _status_page_publishes_configs | bool
+
+    - name: Stop publishing configs of switches no longer in the inventory (ERA-254)
+      file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ _published_configs.files | default([]) }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      when:
+        - _status_page_publishes_configs | bool
+        - (item.path | basename) not in (_air_configs.results | default([]) | map(attribute='dest') | map('basename') | list)
 
     - name: Refuse a missing or placeholder status_page_password (ADR-0091)
       # The status page is served over plain HTTP (and Air forwards it publicly):

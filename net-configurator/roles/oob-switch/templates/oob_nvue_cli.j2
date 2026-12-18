@@ -57,7 +57,14 @@ nv set interface {{ access_ports }} link speed 1G
    up`, a site-specific pair, whereas the OOB reference sets the whole access
    range (`oob-switch-01.sh:10 nv set interface swp1-48 link state up`).
    Emitted here in the same position the reference uses. #}
+{# Port Disabled (ADR-0143): a disabled access port is left out of the up range
+   (access_ports_up), so it gets only the `link state down` below. An empty
+   access_ports_up (every access port disabled) emits no up line at all. #}
+{% if access_ports_up is not defined %}
 nv set interface {{ access_ports }} link state up
+{% elif access_ports_up %}
+nv set interface {{ access_ports_up }} link state up
+{% endif %}
 {# Append spine bond members to the type-swp list only when non-empty;
    otherwise we emit "<access_ports>," with a trailing comma which NVUE rejects. #}
 {% if spine_bond_members %}
@@ -73,8 +80,16 @@ nv set interface {{ access_ports }} type swp
 nv set interface spine_bond bond member {{ spine_bond_members | join(',') }}
 nv set interface spine_bond type bond
 nv set interface spine_bond bridge domain br_default access {{ oob_access_vlan | default(200) }}
+{# ERA-241: Air (ip_assignment_mode dhcp, from Deploy in Air) shuts the uplinks;
+   physical (static) brings them up, as the 2-4-3-200 references do. A
+   Port Disabled member (interfaces_down) is left out and stays down. #}
+{% if (ip_assignment_mode | default('dhcp')) == 'static' %}
+{% set _uplinks_up = spine_bond_members | reject('in', (interfaces_down | default('')).split(',')) | list %}
+nv set interface {{ (['spine_bond'] + _uplinks_up) | join(',') }} link state up
+{% else %}
 nv set interface spine_bond link state down
 nv set interface {{ spine_bond_members | join(',') }} link state down
+{% endif %}
 {% endif %}
 
 #============================================================================
@@ -162,9 +177,14 @@ nv set system aaa ldap vrf mgmt
    on ANY falsy value (None, empty string, 0) - not just undefined keys -
    because scripts/excel_parser.py writes empty strings for blank Excel
    cells rather than omitting keys, which would slip past a one-arg default. #}
+{# ERA-219 (ADR-0168): switches bind anonymously, for directory lookup only;
+   no bind-dn or secret is stored on a switch, and the LDAP RootDN is never used
+   by a switch. User passwords are still checked by an LDAP bind as the user. #}
+{# Every delivery path stages on top of the existing config: clear a bind-dn and
+   secret left by a deployment from the pre-ADR-0168 templates. #}
+nv unset system aaa ldap bind-dn
+nv unset system aaa ldap secret
 nv set system aaa ldap base-dn {{ ldap.base_dn | default('MISSING_ldap_base_dn_SET_IN_EXCEL', true) | quote }}
-nv set system aaa ldap bind-dn {{ ldap.root_dn | default('MISSING_ldap_root_dn_SET_IN_EXCEL', true) | quote }}
-nv set system aaa ldap secret {{ ldap.admin_password | default('MISSING_ldap_admin_password_SET_IN_VAULT', true) | quote }}
 {% if ldap.servers is defined %}
 {% for server in ldap.servers %}
 nv set system aaa ldap server {{ server.ip | quote }}{% if server.priority is defined and server.priority != 1 %} priority {{ server.priority }}{% endif %}
@@ -213,6 +233,9 @@ nv set system message pre-login '{{ common.get('pre_login_message') | replace('{
 {% if common is defined and common.get('post_login_message') %}
 nv set system message post-login '{{ common.get('post_login_message') | replace('{hostname}', hostname) | replace('{site}', common.get('site', 'default')) | replace('{arch}', common.get('arch', '')) | replace("'", "'\\''") }}'
 {% endif %}
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
 nv set system ssh-server state enabled
 nv set system date-time timezone {{ timezone | quote }}
 nv set system wjh channel forwarding trigger l2
@@ -238,7 +261,7 @@ nv set vrf OOB router bgp autonomous-system {{ bgp_asn }}
 nv set vrf OOB router bgp state enabled
 {# Service-VRF multipath mirrors the default VRF (ERA-66, ADR-0045) #}
 nv set vrf OOB router bgp path-selection multipath aspath-ignore enabled
-nv set vrf OOB router bgp address-family ipv4-unicast multipaths ebgp 128
+nv set vrf OOB router bgp address-family ipv4-unicast multipaths ebgp 64
 {% if oob_vrf_loopback is defined %}
 nv set vrf OOB router bgp router-id {{ oob_vrf_loopback.split('/')[0] }}
 {% endif %}
@@ -291,7 +314,12 @@ nv set vrf default router bgp peer-group underlay remote-as external{% endif %}
 # Default Route
 #============================================================================
 nv set vrf default router static 0.0.0.0/0 address-family ipv4-unicast
-nv set vrf default router static 0.0.0.0/0 via {{ default_gateway }} type ipv4-address{% endif %}
+nv set vrf default router static 0.0.0.0/0 via {{ default_gateway }} type ipv4-address{% endif %}{% if interfaces_down is defined and interfaces_down | length > 0 %}
+
+#============================================================================
+# Disabled Interfaces / Link State Down  (Wiremap Port Disabled - ADR-0143)
+#============================================================================
+nv set interface {{ interfaces_down }} link state down{% endif %}
 {% if custom_config is defined and custom_config %}
 
 #============================================================================

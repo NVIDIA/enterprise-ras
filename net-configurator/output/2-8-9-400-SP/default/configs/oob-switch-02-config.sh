@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
 # NVUE CLI Configuration for oob-switch-02
-# Generated: 2026-09-18T13:11:50Z
+# Generated: 2026-11-05T14:06:11Z
 # Format: NVUE CLI commands
 
 #============================================================================
@@ -121,6 +121,9 @@ nv set system message pre-login '###############################################
 nv set system message post-login '####################################################################
 #       You are successfully logged in to: oob-switch-02 - site: default / arch: 2-8-9-400-SP
 ####################################################################'
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
 nv set system ssh-server state enabled
 nv set system date-time timezone Etc/Zulu
 nv set system wjh channel forwarding trigger l2
@@ -142,7 +145,7 @@ nv set vrf OOB router bgp address-family l2vpn-evpn state enabled
 nv set vrf OOB router bgp autonomous-system 4260394790
 nv set vrf OOB router bgp state enabled
 nv set vrf OOB router bgp path-selection multipath aspath-ignore enabled
-nv set vrf OOB router bgp address-family ipv4-unicast multipaths ebgp 128
+nv set vrf OOB router bgp address-family ipv4-unicast multipaths ebgp 64
 nv set vrf OOB router bgp router-id 172.16.176.122
 
 #============================================================================

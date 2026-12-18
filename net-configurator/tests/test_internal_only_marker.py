@@ -46,6 +46,7 @@ def _layout(tmp_path, body, monorepo=False, models=False, name="net-configurator
     tool = tmp_path / name
     (tool / "tests").mkdir(parents=True)
     shutil.copy(CONFTEST, tool / "tests" / "conftest.py")
+    shutil.copy(CONFTEST.parent / "isolated_tree.py", tool / "tests" / "isolated_tree.py")
     (tool / "pytest.ini").write_text(INI)
     (tool / "tests" / "test_sample.py").write_text(body)
     if monorepo:

@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+-------------------------------------------------------------------------------
+LLDP neighbors:
+-------------------------------------------------------------------------------
+Interface:    eth0, via: LLDP, RID: 1, Time: 0 day, 00:30:17
+  Chassis:     
+    ChassisID:    mac 48:b0:2d:a1:10:01
+    SysName:      oob-switch-01
+    SysDescr:     Cumulus Linux version 5.11.1 running on Mellanox Technologies Ltd. MSN3700
+    MgmtIP:       192.168.200.13
+    Capability:   Bridge, on
+    Capability:   Router, on
+  Port:        
+    PortID:       ifname swp11
+    PortDescr:    swp11
+    TTL:          120
+-------------------------------------------------------------------------------
+Interface:    eth1, via: LLDP, RID: 2, Time: 0 day, 00:31:17
+  Chassis:     
+    ChassisID:    mac 48:b0:2d:9c:7a:33
+    SysName:      core-01
+    SysDescr:     Cumulus Linux version 5.11.1 running on Mellanox Technologies Ltd. MSN3700
+    MgmtIP:       192.168.200.11
+    Capability:   Bridge, on
+    Capability:   Router, on
+  Port:        
+    PortID:       ifname swp26s1
+    PortDescr:    swp26s1
+    TTL:          120
+-------------------------------------------------------------------------------
+Interface:    eth2, via: LLDP, RID: 3, Time: 0 day, 00:32:17
+  Chassis:     
+    ChassisID:    mac 48:b0:2d:9c:7a:34
+    SysName:      core-02
+    SysDescr:     Cumulus Linux version 5.11.1 running on Mellanox Technologies Ltd. MSN3700
+    MgmtIP:       192.168.200.12
+    Capability:   Bridge, on
+    Capability:   Router, on
+  Port:        
+    PortID:       ifname swp26s0
+    PortDescr:    swp26s0
+    TTL:          120
+-------------------------------------------------------------------------------

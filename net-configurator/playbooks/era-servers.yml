@@ -30,6 +30,23 @@
   vars_files:
     - vars/air_proxy.yml
   tasks:
+    # air_proxy.yml's ProxyCommand runs `sshpass -e`, which reads SSHPASS from
+    # this process's environment (ADR-0145). Without it every host would fail
+    # as an unexplained ssh timeout. The check lives in this play, not a
+    # localhost one, so `--limit <server>` cannot skip it; `always` keeps it
+    # under `--tags`. `fail` is an action plugin: it opens no connection.
+    - name: Fail early when via_server is set without SSHPASS
+      ansible.builtin.fail:
+        msg: >-
+          via_server=true needs the jump-host password in SSHPASS. Run
+          `make deploy-servers-via-jump`, or prefix your command with
+          `python3 scripts/with-server-sshpass.py --`.
+      when:
+        - via_server | default(false) | bool
+        - lookup('env', 'SSHPASS') | length == 0
+      run_once: true
+      tags: [always]
+
     - wait_for_connection:
         timeout: 120
         sleep: 10

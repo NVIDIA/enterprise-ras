@@ -69,8 +69,9 @@ def test_no_vrf_loopback_collisions(n_leaves):
 def test_vrf_loopbacks_never_hit_switch_loopback_range(n_leaves):
     """VRF loopbacks must stay clear of the switch-loopback / VTEP ranges.
 
-    Switch loopbacks live at .11-.60 (N/S leaf), .61-.100 (N/S spine) and
-    .101-.150 (OOB switch); the VTEP reservation is .8/29 (.8-.15). cl-07's
+    Switch loopbacks live at .11-.60 (N/S leaf), .61-.70 (N/S spine), .71-.100
+    (N/S spine OOB-VRF column) and .101-.150 (OOB switch loopback + OOB-VRF,
+    ADR-0118); the VTEP reservation is .8/29 (.8-.15). cl-07's
     EXIT loopback previously landed on .11 — another switch's global router-id.
     """
     for sw, vrf, ip in _alloc(n_leaves):

@@ -14,17 +14,26 @@ on `10.1.2.x` where the fabric uses `10.2.1.x`).
 Importing this module from both is what stops that recurring. Same arrangement
 as asn_allocation.py.
 
-Blocks are NON-OVERLAPPING by construction. Changing an offset silently
-renumbers already-shipped arches — keep them stable and disjoint.
+The VRF blocks are NON-OVERLAPPING by construction and capacity-checked.
+Changing an offset silently renumbers already-shipped arches — keep them stable
+and disjoint.
 
-N/S fabric, within `<loopback_base>.0/24`:
+N/S fabric, within `<loopback_base>.0/24` — the map the generator emits and the
+shipped output uses (ADR-0118; docs/LOOPBACKS.md has the same table):
 
     .1   - .10   reserved
-    .11  - .60   N/S leaf loopbacks   (VTEP + global router-id)
-    .61  - .100  N/S spine loopbacks
-    .101 - .150  OOB-switch loopbacks
-    .151 - .230  per-VRF loopbacks    (VRF_LOOPBACK_BLOCKS)
+    .11  - .60   N/S leaf loopbacks        .10 + n  (VTEP + global router-id)
+    .61  - .70   N/S spine loopbacks       .60 + n
+    .71  - .100  N/S spine OOB-VRF column  .70 + n  (workbook only; not rendered)
+    .101 - .120  OOB-switch loopbacks      .100 + n
+    .121 - .150  OOB-switch OOB-VRF        .120 + n
+    .151 - .230  N/S leaf per-VRF          (VRF_LOOPBACK_BLOCKS, n = leaf index)
     .231 - .254  spare
+
+The spine and OOB-switch bands are fixed offsets in generate_arch_excel.py with
+no capacity check: `.100 + n` reaches `.121` (oob-switch-01's OOB-VRF) at the
+21st OOB switch, against 18 in the largest shipped fabric (2-4-5-800 SU8).
+excel_parser's duplicate-loopback guard refuses such a fabric at generate time.
 
 E/W plane, within `10.<plane>.1.0/24` — note the plane is the SECOND octet, not
 the third. Every role on a plane used to invent its own offset, which stayed

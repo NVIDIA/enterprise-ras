@@ -173,3 +173,66 @@ def pytest_sessionfinish(session, exitstatus):
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if _no_skip() and reporter is not None and reporter.stats.get("skipped"):
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+# ---------------------------------------------------------------------------
+# Shared input/ isolation guard (ADR-0137)
+# ---------------------------------------------------------------------------
+#
+# Active during collection and every test phase; see `isolated_tree.py` for the
+# rule and what is checked. A violation raises at the offending call, and the
+# phase fails even if the test swallowed that exception.
+import sys  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_tree  # noqa: E402
+
+_FINGERPRINT = pytest.StashKey[dict]()
+
+
+def pytest_sessionstart(session):
+    session.config.stash[_FINGERPRINT] = isolated_tree.fingerprint()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    with isolated_tree.guarded() as violations:
+        report = yield
+    if violations:  # a violation the module caught and swallowed still fails collection
+        report.outcome = "failed"
+        report.longrepr = "\n".join(dict.fromkeys(violations))
+    return report
+
+
+def _phase():
+    with isolated_tree.guarded() as violations:
+        yield
+    if violations:
+        raise isolated_tree.SharedInputAccess("\n".join(dict.fromkeys(violations)))
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item):
+    yield from _phase()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    yield from _phase()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    before = item.config.stash.get(_FINGERPRINT, None)
+    try:
+        yield from _phase()
+    finally:
+        # Refresh even if teardown failed, so the next test is not blamed for this one.
+        after = isolated_tree.fingerprint()
+        item.config.stash[_FINGERPRINT] = after
+    if before is not None and after != before:
+        changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+        raise isolated_tree.SharedInputAccess(
+            "the shared input/ tree changed during this test -- a subprocess, or a "
+            "process outside this worker (under xdist every worker sees the change, so "
+            f"the writer may be a test on another worker), wrote it: {changed[:10]} (ADR-0137)")

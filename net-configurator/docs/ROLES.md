@@ -182,29 +182,29 @@ emitted by the parser as a node role.
 ## Per-arch presence
 
 Fabrics can change shape with scale; `2-4-3-200` remains collapsed at both
-shipped sizes. All eight architectures are listed separately below. **D**
+shipped sizes. All twelve architectures are listed separately below. **D**
 means present in the shipped default, **L** in largescale, and **D/L** in
 both. **—** means absent from those two workbooks, not forbidden at every
-intermediate scale. These workbook roles were covered by the October 7–9,
-2026 Air campaign; see [ARCH_SUPPORT_MATRIX.md](ARCH_SUPPORT_MATRIX.md).
+intermediate scale. The eight architectures shipped in October were covered by
+the October 7–9, 2026 Air campaign; see [ARCH_SUPPORT_MATRIX.md](ARCH_SUPPORT_MATRIX.md).
 
 ### Compute / server roles — every architecture
 
-All eight architectures above include `gpu`, `support` and `storage` nodes in
-their full-server workbooks. Switches-only deployment omits those server VMs.
+The eight architectures of the October campaign include `gpu`, `support` and
+`storage` nodes in their full-server workbooks. Switches-only deployment omits those server VMs.
 
 ### Switch fabric roles — per arch
 
-| Role | `2-4-3-200` | `2-8-5-200` | `2-4-5-400` | `2-8-9-400` | `2-8-5-400` | `2-4-5-800` | `2-8-9-800` | `2-8-9-400-SP` |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| `core` | D/L | D | D | D | D | — | — | — |
-| `csl` | — | L | L | L | L | D | D | D |
-| `cl / cs` | — | — | — | — | — | L | L | L |
-| `gsl-plane1` | — | L | L | — | — | — | D | D |
-| `gsl-plane2` | — | — | — | — | — | — | D | — |
-| `gl-plane1 / gs-plane1` | — | — | — | L | L | D/L | L | L |
-| `gl-plane2 / gs-plane2` | — | — | — | — | — | D/L | L | — |
-| `oob-switch` | D/L | D/L | D/L | D/L | D/L | D/L | D/L | D/L |
+| Role | `2-4-3-200` | `2-8-5-200` | `2-4-5-400` | `2-8-9-400` | `2-8-5-400` | `2-4-5-800` | `2-8-9-800` | `2-8-9-400-SP` | `2-2-1-NA` | `2-4-1-NA` | `2-8-1-NA` | `2-2-3-400` |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| `core` | D/L | D | D | D | D | — | — | — | D/L | D/L | D/L | D/L |
+| `csl` | — | L | L | L | L | D | D | D | — | — | — | — |
+| `cl / cs` | — | — | — | — | — | L | L | L | — | — | — | — |
+| `gsl-plane1` | — | L | L | — | — | — | D | D | — | — | — | — |
+| `gsl-plane2` | — | — | — | — | — | — | D | — | — | — | — | — |
+| `gl-plane1 / gs-plane1` | — | — | — | L | L | D/L | L | L | — | — | — | — |
+| `gl-plane2 / gs-plane2` | — | — | — | — | — | D/L | L | — | — | — | — | — |
+| `oob-switch` | D/L | D/L | D/L | D/L | D/L | D/L | D/L | D/L | D/L | D/L | D/L | D/L |
 
 `2-8-5-400` also has a one-tier GPU `gsl-plane1` role at SU4, between its
 shipped SU3 default and SU8 largescale; SU4 was not a cell in this campaign.
@@ -256,17 +256,22 @@ hostname in the Role column keep working unchanged.
 | `2-4-5-800` | **strict — error on non-canonical roles** |
 | `2-8-9-800` | **strict — error on non-canonical roles** |
 | `2-8-9-400-SP` | **strict — error on non-canonical roles** |
+| `2-2-1-NA` | warn on non-canonical roles (validator fallback) |
+| `2-4-1-NA` | warn on non-canonical roles (validator fallback) |
+| `2-8-1-NA` | warn on non-canonical roles (validator fallback) |
+| `2-2-3-400` | **strict — error on non-canonical roles** |
 
 `warn` is the backward-compatible severity for a non-canonical value, not
 a claim that current shipped workbooks contain one. `2-4-5-400` uses the
 validator's default `warn` policy. `strict` architectures must use canonical
 role names in the Function / System Role cells.
 
-### Default-IP stride limit
+### Loopback capacity
 
-Auto-assigned OOB/INBAND/EXIT VRF loopbacks collide at more than 3 core/CSL
-switches per role. If you hit that, set explicit loopbacks in the intake
-**Switch Data** sheet (see [`LOOPBACKS.md`](LOOPBACKS.md)).
+The declared per-VRF loopback blocks hold 16 N/S switches each (see
+[`LOOPBACKS.md`](LOOPBACKS.md)). Generation stops with an error if two switches
+would share a loopback; if you hit it, set explicit loopbacks in the intake
+**Switch Data** sheet.
 
 ## Adding a new role
 

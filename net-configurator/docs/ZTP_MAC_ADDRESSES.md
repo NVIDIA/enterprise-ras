@@ -3,9 +3,9 @@
 
 # ZTP and MAC Addresses
 
-> MAC addresses are provided in the Excel **Switch Data** tab (`ZTP MAC Address` column)
-> or auto-generated deterministically when left blank. See the
-> [Excel Configuration Guide](EXCEL_CONFIGURATION_GUIDE.md) for details.
+For physical DHCP reservations, enter the real management NIC MAC in
+**Switch Data** (`ZTP MAC Address`) or **Host Data** (`Mac Address`).
+Only Air generates MACs from the topology.
 
 **Why MAC addresses matter for Zero Touch Provisioning**
 
@@ -96,6 +96,15 @@ For physical switches, enter the real MAC addresses in the Excel **Switch Data**
 - The label on the back/bottom of the switch
 - Console access: `cat /sys/class/net/eth0/address`
 - Switch documentation or inventory system
+
+For a physical server, enter the management `IP` and `Mac Address` on the
+**Host Data** management row (`Logical Interface` set to `eth0` or blank).
+Use a unique nonzero unicast MAC such as `02:00:00:00:00:16`. A server
+reservation assigns an address even when its `ZTP` field is `No`.
+
+Leaving the MAC blank preserves the inventory IP and skips the reservation.
+Configure that IP on the server or arrange a reservation with your DHCP
+administrator. A dynamic lease may give the server a different address.
 
 ### **Simulation / NVIDIA Air (Auto-generated MACs)**
 

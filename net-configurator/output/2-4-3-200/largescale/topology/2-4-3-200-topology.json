@@ -12,7 +12,7 @@
                     "x": 550,
                     "y": 275
                 },
-                "os": "cumulus-vx-5.18.3",
+                "os": "cumulus-vx-5.19.0",
                 "features": {
                     "uefi": false,
                     "tpm": false
@@ -31,7 +31,7 @@
                     "x": 3300,
                     "y": 275
                 },
-                "os": "cumulus-vx-5.18.3",
+                "os": "cumulus-vx-5.19.0",
                 "features": {
                     "uefi": false,
                     "tpm": false
@@ -50,7 +50,7 @@
                     "x": 550,
                     "y": -275
                 },
-                "os": "cumulus-vx-5.18.3",
+                "os": "cumulus-vx-5.19.0",
                 "features": {
                     "uefi": false,
                     "tpm": false
@@ -69,7 +69,7 @@
                     "x": 3300,
                     "y": -275
                 },
-                "os": "cumulus-vx-5.18.3",
+                "os": "cumulus-vx-5.19.0",
                 "features": {
                     "uefi": false,
                     "tpm": false
@@ -126,7 +126,7 @@
                     "x": 0,
                     "y": 550
                 },
-                "os": "cumulus-vx-5.18.3",
+                "os": "cumulus-vx-5.19.0",
                 "features": {
                     "uefi": false,
                     "tpm": false
@@ -145,7 +145,7 @@
                     "x": 0,
                     "y": 825
                 },
-                "os": "cumulus-vx-5.18.3",
+                "os": "cumulus-vx-5.19.0",
                 "features": {
                     "uefi": false,
                     "tpm": false
@@ -164,7 +164,7 @@
                     "x": 275,
                     "y": 1100
                 },
-                "os": "cumulus-vx-5.18.3",
+                "os": "cumulus-vx-5.19.0",
                 "features": {
                     "uefi": false,
                     "tpm": false
@@ -183,7 +183,7 @@
                     "x": 0,
                     "y": 1375
                 },
-                "os": "cumulus-vx-5.18.3",
+                "os": "cumulus-vx-5.19.0",
                 "features": {
                     "uefi": false,
                     "tpm": false
@@ -1049,9 +1049,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp2",
+                    "interface": "swp3",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:09:d2:7f",
+                    "mac": "48:b0:2d:79:17:1c",
                     "network_pci": null
                 }
             ],
@@ -1119,9 +1119,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp3",
+                    "interface": "swp4",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:a4:6a:16",
+                    "mac": "48:b0:2d:ee:79:cb",
                     "network_pci": null
                 }
             ],
@@ -1189,9 +1189,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp5",
+                    "interface": "swp7",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:c7:98:67",
+                    "mac": "48:b0:2d:3d:25:e4",
                     "network_pci": null
                 }
             ],
@@ -1259,9 +1259,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp6",
+                    "interface": "swp8",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:21:9c:2c",
+                    "mac": "48:b0:2d:3c:b8:9c",
                     "network_pci": null
                 }
             ],
@@ -1329,9 +1329,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp21",
+                    "interface": "swp28",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:aa:7f:52",
+                    "mac": "48:b0:2d:06:12:9f",
                     "network_pci": null
                 }
             ],
@@ -1399,9 +1399,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp22",
+                    "interface": "swp29",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:71:7d:d5",
+                    "mac": "48:b0:2d:f7:68:b6",
                     "network_pci": null
                 }
             ],
@@ -1469,9 +1469,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp24",
+                    "interface": "swp32",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:4c:c7:5a",
+                    "mac": "48:b0:2d:c2:90:bb",
                     "network_pci": null
                 }
             ],
@@ -1539,9 +1539,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp25",
+                    "interface": "swp33",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:1a:79:4a",
+                    "mac": "48:b0:2d:c9:4a:9e",
                     "network_pci": null
                 }
             ],
@@ -1609,9 +1609,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp27",
+                    "interface": "swp36",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:5b:cf:2a",
+                    "mac": "48:b0:2d:64:79:bb",
                     "network_pci": null
                 }
             ],
@@ -1679,9 +1679,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp28",
+                    "interface": "swp37",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:c0:f3:d6",
+                    "mac": "48:b0:2d:4b:f5:f6",
                     "network_pci": null
                 }
             ],
@@ -1749,9 +1749,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp30",
+                    "interface": "swp40",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:8a:5b:b1",
+                    "mac": "48:b0:2d:41:36:15",
                     "network_pci": null
                 }
             ],
@@ -1819,9 +1819,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp31",
+                    "interface": "swp41",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:f9:14:43",
+                    "mac": "48:b0:2d:ce:a3:d1",
                     "network_pci": null
                 }
             ],
@@ -1889,9 +1889,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp33",
-                    "node": "oob-switch-01",
-                    "mac": "48:b0:2d:6c:98:2e",
+                    "interface": "swp3",
+                    "node": "oob-switch-03",
+                    "mac": "48:b0:2d:db:3b:a3",
                     "network_pci": null
                 }
             ],
@@ -1959,9 +1959,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp34",
-                    "node": "oob-switch-02",
-                    "mac": "48:b0:2d:a2:08:fb",
+                    "interface": "swp6",
+                    "node": "oob-switch-03",
+                    "mac": "48:b0:2d:54:b5:f0",
                     "network_pci": null
                 }
             ],
@@ -2029,9 +2029,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp36",
-                    "node": "oob-switch-01",
-                    "mac": "48:b0:2d:64:79:bb",
+                    "interface": "swp9",
+                    "node": "oob-switch-03",
+                    "mac": "48:b0:2d:39:41:2e",
                     "network_pci": null
                 }
             ],
@@ -2099,9 +2099,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp37",
-                    "node": "oob-switch-02",
-                    "mac": "48:b0:2d:4b:f5:f6",
+                    "interface": "swp12",
+                    "node": "oob-switch-03",
+                    "mac": "48:b0:2d:ed:42:f8",
                     "network_pci": null
                 }
             ],
@@ -2169,9 +2169,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp2",
+                    "interface": "swp15",
                     "node": "oob-switch-03",
-                    "mac": "48:b0:2d:f9:92:7c",
+                    "mac": "48:b0:2d:b8:f5:af",
                     "network_pci": null
                 }
             ],
@@ -2239,9 +2239,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp4",
+                    "interface": "swp18",
                     "node": "oob-switch-03",
-                    "mac": "48:b0:2d:01:28:6a",
+                    "mac": "48:b0:2d:ea:dd:ed",
                     "network_pci": null
                 }
             ],
@@ -2309,9 +2309,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp6",
+                    "interface": "swp21",
                     "node": "oob-switch-03",
-                    "mac": "48:b0:2d:54:b5:f0",
+                    "mac": "48:b0:2d:89:3a:f1",
                     "network_pci": null
                 }
             ],
@@ -2379,9 +2379,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp8",
+                    "interface": "swp24",
                     "node": "oob-switch-03",
-                    "mac": "48:b0:2d:dc:37:05",
+                    "mac": "48:b0:2d:d7:78:5a",
                     "network_pci": null
                 }
             ],
@@ -2449,9 +2449,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp10",
+                    "interface": "swp27",
                     "node": "oob-switch-03",
-                    "mac": "48:b0:2d:fe:80:ce",
+                    "mac": "48:b0:2d:e3:d6:e9",
                     "network_pci": null
                 }
             ],
@@ -2519,9 +2519,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp12",
+                    "interface": "swp30",
                     "node": "oob-switch-03",
-                    "mac": "48:b0:2d:ed:42:f8",
+                    "mac": "48:b0:2d:4e:a0:18",
                     "network_pci": null
                 }
             ],
@@ -2589,9 +2589,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp14",
+                    "interface": "swp33",
                     "node": "oob-switch-03",
-                    "mac": "48:b0:2d:50:65:d1",
+                    "mac": "48:b0:2d:a7:29:4c",
                     "network_pci": null
                 }
             ],
@@ -2659,9 +2659,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp16",
+                    "interface": "swp36",
                     "node": "oob-switch-03",
-                    "mac": "48:b0:2d:1e:02:81",
+                    "mac": "48:b0:2d:7c:bb:82",
                     "network_pci": null
                 }
             ],
@@ -2729,9 +2729,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp2",
+                    "interface": "swp3",
                     "node": "oob-switch-04",
-                    "mac": "48:b0:2d:36:2f:f1",
+                    "mac": "48:b0:2d:36:42:da",
                     "network_pci": null
                 }
             ],
@@ -2799,9 +2799,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp4",
+                    "interface": "swp6",
                     "node": "oob-switch-04",
-                    "mac": "48:b0:2d:d5:dd:1b",
+                    "mac": "48:b0:2d:6f:cb:40",
                     "network_pci": null
                 }
             ],
@@ -2869,9 +2869,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp6",
+                    "interface": "swp9",
                     "node": "oob-switch-04",
-                    "mac": "48:b0:2d:6f:cb:40",
+                    "mac": "48:b0:2d:1d:d9:19",
                     "network_pci": null
                 }
             ],
@@ -2939,9 +2939,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp8",
+                    "interface": "swp12",
                     "node": "oob-switch-04",
-                    "mac": "48:b0:2d:e4:27:ee",
+                    "mac": "48:b0:2d:93:95:6c",
                     "network_pci": null
                 }
             ],
@@ -3009,9 +3009,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp10",
+                    "interface": "swp15",
                     "node": "oob-switch-04",
-                    "mac": "48:b0:2d:1d:3d:40",
+                    "mac": "48:b0:2d:f4:e8:81",
                     "network_pci": null
                 }
             ],
@@ -3079,9 +3079,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp12",
+                    "interface": "swp18",
                     "node": "oob-switch-04",
-                    "mac": "48:b0:2d:93:95:6c",
+                    "mac": "48:b0:2d:42:05:da",
                     "network_pci": null
                 }
             ],
@@ -3149,9 +3149,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp14",
+                    "interface": "swp21",
                     "node": "oob-switch-04",
-                    "mac": "48:b0:2d:7e:cc:c1",
+                    "mac": "48:b0:2d:91:bb:33",
                     "network_pci": null
                 }
             ],
@@ -3219,9 +3219,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp16",
+                    "interface": "swp24",
                     "node": "oob-switch-04",
-                    "mac": "48:b0:2d:b8:64:f1",
+                    "mac": "48:b0:2d:f5:7f:c4",
                     "network_pci": null
                 }
             ],
@@ -3261,9 +3261,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp8",
+                    "interface": "swp11",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:04:a2:b6",
+                    "mac": "48:b0:2d:f6:9a:1b",
                     "network_pci": null
                 }
             ],
@@ -3303,9 +3303,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp9",
+                    "interface": "swp12",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:0b:b5:fb",
+                    "mac": "48:b0:2d:f2:c4:5d",
                     "network_pci": null
                 }
             ],
@@ -3345,9 +3345,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp11",
+                    "interface": "swp15",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:f6:9a:1b",
+                    "mac": "48:b0:2d:d1:82:21",
                     "network_pci": null
                 }
             ],
@@ -3387,9 +3387,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp12",
+                    "interface": "swp16",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:f2:c4:5d",
+                    "mac": "48:b0:2d:ca:3e:ab",
                     "network_pci": null
                 }
             ],
@@ -3429,9 +3429,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp14",
+                    "interface": "swp19",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:7e:e0:bd",
+                    "mac": "48:b0:2d:08:bf:69",
                     "network_pci": null
                 }
             ],
@@ -3471,9 +3471,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp15",
+                    "interface": "swp20",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:4c:9c:69",
+                    "mac": "48:b0:2d:15:68:ed",
                     "network_pci": null
                 }
             ],
@@ -3513,9 +3513,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp17",
+                    "interface": "swp23",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:6f:29:96",
+                    "mac": "48:b0:2d:21:d2:b2",
                     "network_pci": null
                 }
             ],
@@ -3555,9 +3555,9 @@
                     "network_pci": null
                 },
                 {
-                    "interface": "swp18",
+                    "interface": "swp24",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:f0:5c:50",
+                    "mac": "48:b0:2d:aa:cd:a1",
                     "network_pci": null
                 }
             ],
@@ -5651,9 +5651,9 @@
             ],
             [
                 {
-                    "interface": "swp3",
+                    "interface": "swp2",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:79:17:1c",
+                    "mac": "48:b0:2d:09:d2:7f",
                     "network_pci": null
                 },
                 "unconnected"
@@ -5669,6 +5669,15 @@
             ],
             [
                 {
+                    "interface": "swp5",
+                    "node": "oob-switch-01",
+                    "mac": "48:b0:2d:c7:98:67",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
                     "interface": "swp6",
                     "node": "oob-switch-01",
                     "mac": "48:b0:2d:01:67:89",
@@ -5678,9 +5687,9 @@
             ],
             [
                 {
-                    "interface": "swp7",
+                    "interface": "swp8",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:3d:25:e4",
+                    "mac": "48:b0:2d:04:a2:b6",
                     "network_pci": null
                 },
                 "unconnected"
@@ -5723,9 +5732,9 @@
             ],
             [
                 {
-                    "interface": "swp15",
+                    "interface": "swp14",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:d1:82:21",
+                    "mac": "48:b0:2d:7e:e0:bd",
                     "network_pci": null
                 },
                 "unconnected"
@@ -5741,18 +5750,18 @@
             ],
             [
                 {
-                    "interface": "swp18",
+                    "interface": "swp17",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:c9:aa:a5",
+                    "mac": "48:b0:2d:6f:29:96",
                     "network_pci": null
                 },
                 "unconnected"
             ],
             [
                 {
-                    "interface": "swp19",
+                    "interface": "swp18",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:08:bf:69",
+                    "mac": "48:b0:2d:c9:aa:a5",
                     "network_pci": null
                 },
                 "unconnected"
@@ -5768,6 +5777,15 @@
             ],
             [
                 {
+                    "interface": "swp21",
+                    "node": "oob-switch-01",
+                    "mac": "48:b0:2d:aa:7f:52",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
                     "interface": "swp22",
                     "node": "oob-switch-01",
                     "mac": "48:b0:2d:c3:ee:75",
@@ -5777,9 +5795,9 @@
             ],
             [
                 {
-                    "interface": "swp23",
+                    "interface": "swp24",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:21:d2:b2",
+                    "mac": "48:b0:2d:4c:c7:5a",
                     "network_pci": null
                 },
                 "unconnected"
@@ -5804,9 +5822,9 @@
             ],
             [
                 {
-                    "interface": "swp28",
+                    "interface": "swp27",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:06:12:9f",
+                    "mac": "48:b0:2d:5b:cf:2a",
                     "network_pci": null
                 },
                 "unconnected"
@@ -5822,6 +5840,15 @@
             ],
             [
                 {
+                    "interface": "swp30",
+                    "node": "oob-switch-01",
+                    "mac": "48:b0:2d:8a:5b:b1",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
                     "interface": "swp31",
                     "node": "oob-switch-01",
                     "mac": "48:b0:2d:85:e7:74",
@@ -5831,9 +5858,9 @@
             ],
             [
                 {
-                    "interface": "swp32",
+                    "interface": "swp33",
                     "node": "oob-switch-01",
-                    "mac": "48:b0:2d:c2:90:bb",
+                    "mac": "48:b0:2d:6c:98:2e",
                     "network_pci": null
                 },
                 "unconnected"
@@ -5879,15 +5906,6 @@
                     "interface": "swp39",
                     "node": "oob-switch-01",
                     "mac": "48:b0:2d:95:63:45",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
-                    "interface": "swp40",
-                    "node": "oob-switch-01",
-                    "mac": "48:b0:2d:41:36:15",
                     "network_pci": null
                 },
                 "unconnected"
@@ -5984,9 +6002,9 @@
             ],
             [
                 {
-                    "interface": "swp4",
+                    "interface": "swp3",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:ee:79:cb",
+                    "mac": "48:b0:2d:a4:6a:16",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6002,6 +6020,15 @@
             ],
             [
                 {
+                    "interface": "swp6",
+                    "node": "oob-switch-02",
+                    "mac": "48:b0:2d:21:9c:2c",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
                     "interface": "swp7",
                     "node": "oob-switch-02",
                     "mac": "48:b0:2d:dd:fe:90",
@@ -6011,9 +6038,9 @@
             ],
             [
                 {
-                    "interface": "swp8",
+                    "interface": "swp9",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:3c:b8:9c",
+                    "mac": "48:b0:2d:0b:b5:fb",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6056,9 +6083,9 @@
             ],
             [
                 {
-                    "interface": "swp16",
+                    "interface": "swp15",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:ca:3e:ab",
+                    "mac": "48:b0:2d:4c:9c:69",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6074,18 +6101,18 @@
             ],
             [
                 {
-                    "interface": "swp19",
+                    "interface": "swp18",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:04:04:eb",
+                    "mac": "48:b0:2d:f0:5c:50",
                     "network_pci": null
                 },
                 "unconnected"
             ],
             [
                 {
-                    "interface": "swp20",
+                    "interface": "swp19",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:15:68:ed",
+                    "mac": "48:b0:2d:04:04:eb",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6101,6 +6128,15 @@
             ],
             [
                 {
+                    "interface": "swp22",
+                    "node": "oob-switch-02",
+                    "mac": "48:b0:2d:71:7d:d5",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
                     "interface": "swp23",
                     "node": "oob-switch-02",
                     "mac": "48:b0:2d:5f:1e:5b",
@@ -6110,9 +6146,9 @@
             ],
             [
                 {
-                    "interface": "swp24",
+                    "interface": "swp25",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:aa:cd:a1",
+                    "mac": "48:b0:2d:1a:79:4a",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6137,9 +6173,9 @@
             ],
             [
                 {
-                    "interface": "swp29",
+                    "interface": "swp28",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:f7:68:b6",
+                    "mac": "48:b0:2d:c0:f3:d6",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6155,6 +6191,15 @@
             ],
             [
                 {
+                    "interface": "swp31",
+                    "node": "oob-switch-02",
+                    "mac": "48:b0:2d:f9:14:43",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
                     "interface": "swp32",
                     "node": "oob-switch-02",
                     "mac": "48:b0:2d:08:df:61",
@@ -6164,9 +6209,9 @@
             ],
             [
                 {
-                    "interface": "swp33",
+                    "interface": "swp34",
                     "node": "oob-switch-02",
-                    "mac": "48:b0:2d:c9:4a:9e",
+                    "mac": "48:b0:2d:a2:08:fb",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6212,15 +6257,6 @@
                     "interface": "swp40",
                     "node": "oob-switch-02",
                     "mac": "48:b0:2d:04:14:6e",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
-                    "interface": "swp41",
-                    "node": "oob-switch-02",
-                    "mac": "48:b0:2d:ce:a3:d1",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6299,9 +6335,18 @@
             ],
             [
                 {
-                    "interface": "swp3",
+                    "interface": "swp2",
                     "node": "oob-switch-03",
-                    "mac": "48:b0:2d:db:3b:a3",
+                    "mac": "48:b0:2d:f9:92:7c",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
+                    "interface": "swp4",
+                    "node": "oob-switch-03",
+                    "mac": "48:b0:2d:01:28:6a",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6326,9 +6371,18 @@
             ],
             [
                 {
-                    "interface": "swp9",
+                    "interface": "swp8",
                     "node": "oob-switch-03",
-                    "mac": "48:b0:2d:39:41:2e",
+                    "mac": "48:b0:2d:dc:37:05",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
+                    "interface": "swp10",
+                    "node": "oob-switch-03",
+                    "mac": "48:b0:2d:fe:80:ce",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6353,9 +6407,18 @@
             ],
             [
                 {
-                    "interface": "swp15",
+                    "interface": "swp14",
                     "node": "oob-switch-03",
-                    "mac": "48:b0:2d:b8:f5:af",
+                    "mac": "48:b0:2d:50:65:d1",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
+                    "interface": "swp16",
+                    "node": "oob-switch-03",
+                    "mac": "48:b0:2d:1e:02:81",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6365,15 +6428,6 @@
                     "interface": "swp17",
                     "node": "oob-switch-03",
                     "mac": "48:b0:2d:5e:33:fe",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
-                    "interface": "swp18",
-                    "node": "oob-switch-03",
-                    "mac": "48:b0:2d:ea:dd:ed",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6398,15 +6452,6 @@
             ],
             [
                 {
-                    "interface": "swp21",
-                    "node": "oob-switch-03",
-                    "mac": "48:b0:2d:89:3a:f1",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
                     "interface": "swp22",
                     "node": "oob-switch-03",
                     "mac": "48:b0:2d:f5:0f:fc",
@@ -6419,15 +6464,6 @@
                     "interface": "swp23",
                     "node": "oob-switch-03",
                     "mac": "48:b0:2d:29:ab:06",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
-                    "interface": "swp24",
-                    "node": "oob-switch-03",
-                    "mac": "48:b0:2d:d7:78:5a",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6452,15 +6488,6 @@
             ],
             [
                 {
-                    "interface": "swp27",
-                    "node": "oob-switch-03",
-                    "mac": "48:b0:2d:e3:d6:e9",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
                     "interface": "swp28",
                     "node": "oob-switch-03",
                     "mac": "48:b0:2d:6a:cb:97",
@@ -6473,15 +6500,6 @@
                     "interface": "swp29",
                     "node": "oob-switch-03",
                     "mac": "48:b0:2d:0d:c3:fa",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
-                    "interface": "swp30",
-                    "node": "oob-switch-03",
-                    "mac": "48:b0:2d:4e:a0:18",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6506,15 +6524,6 @@
             ],
             [
                 {
-                    "interface": "swp33",
-                    "node": "oob-switch-03",
-                    "mac": "48:b0:2d:a7:29:4c",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
                     "interface": "swp34",
                     "node": "oob-switch-03",
                     "mac": "48:b0:2d:8f:20:c4",
@@ -6527,15 +6536,6 @@
                     "interface": "swp35",
                     "node": "oob-switch-03",
                     "mac": "48:b0:2d:b7:e2:10",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
-                    "interface": "swp36",
-                    "node": "oob-switch-03",
-                    "mac": "48:b0:2d:7c:bb:82",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6659,9 +6659,18 @@
             ],
             [
                 {
-                    "interface": "swp3",
+                    "interface": "swp2",
                     "node": "oob-switch-04",
-                    "mac": "48:b0:2d:36:42:da",
+                    "mac": "48:b0:2d:36:2f:f1",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
+                    "interface": "swp4",
+                    "node": "oob-switch-04",
+                    "mac": "48:b0:2d:d5:dd:1b",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6686,9 +6695,18 @@
             ],
             [
                 {
-                    "interface": "swp9",
+                    "interface": "swp8",
                     "node": "oob-switch-04",
-                    "mac": "48:b0:2d:1d:d9:19",
+                    "mac": "48:b0:2d:e4:27:ee",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
+                    "interface": "swp10",
+                    "node": "oob-switch-04",
+                    "mac": "48:b0:2d:1d:3d:40",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6713,9 +6731,18 @@
             ],
             [
                 {
-                    "interface": "swp15",
+                    "interface": "swp14",
                     "node": "oob-switch-04",
-                    "mac": "48:b0:2d:f4:e8:81",
+                    "mac": "48:b0:2d:7e:cc:c1",
+                    "network_pci": null
+                },
+                "unconnected"
+            ],
+            [
+                {
+                    "interface": "swp16",
+                    "node": "oob-switch-04",
+                    "mac": "48:b0:2d:b8:64:f1",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6725,15 +6752,6 @@
                     "interface": "swp17",
                     "node": "oob-switch-04",
                     "mac": "48:b0:2d:dd:27:8f",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
-                    "interface": "swp18",
-                    "node": "oob-switch-04",
-                    "mac": "48:b0:2d:42:05:da",
                     "network_pci": null
                 },
                 "unconnected"
@@ -6758,15 +6776,6 @@
             ],
             [
                 {
-                    "interface": "swp21",
-                    "node": "oob-switch-04",
-                    "mac": "48:b0:2d:91:bb:33",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
                     "interface": "swp22",
                     "node": "oob-switch-04",
                     "mac": "48:b0:2d:c0:74:22",
@@ -6779,15 +6788,6 @@
                     "interface": "swp23",
                     "node": "oob-switch-04",
                     "mac": "48:b0:2d:d0:88:25",
-                    "network_pci": null
-                },
-                "unconnected"
-            ],
-            [
-                {
-                    "interface": "swp24",
-                    "node": "oob-switch-04",
-                    "mac": "48:b0:2d:f5:7f:c4",
                     "network_pci": null
                 },
                 "unconnected"

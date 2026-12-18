@@ -351,9 +351,14 @@ nv set system aaa ldap vrf mgmt
    on ANY falsy value (None, empty string, 0) - not just undefined keys -
    because scripts/excel_parser.py writes empty strings for blank Excel
    cells rather than omitting keys, which would slip past a one-arg default. #}
+{# ERA-219 (ADR-0168): switches bind anonymously, for directory lookup only;
+   no bind-dn or secret is stored on a switch, and the LDAP RootDN is never used
+   by a switch. User passwords are still checked by an LDAP bind as the user. #}
+{# Every delivery path stages on top of the existing config: clear a bind-dn and
+   secret left by a deployment from the pre-ADR-0168 templates. #}
+nv unset system aaa ldap bind-dn
+nv unset system aaa ldap secret
 nv set system aaa ldap base-dn {{ ldap.base_dn | default('MISSING_ldap_base_dn_SET_IN_EXCEL', true) | quote }}
-nv set system aaa ldap bind-dn {{ ldap.root_dn | default('MISSING_ldap_root_dn_SET_IN_EXCEL', true) | quote }}
-nv set system aaa ldap secret {{ ldap.admin_password | default('MISSING_ldap_admin_password_SET_IN_VAULT', true) | quote }}
 {% if ldap.servers is defined %}
 {% for server in ldap.servers %}
 nv set system aaa ldap server {{ server.ip | quote }}{% if server.priority is defined and server.priority != 1 %} priority {{ server.priority }}{% endif %}
@@ -403,6 +408,9 @@ nv set system message pre-login '{{ common.get('pre_login_message') | replace('{
 {% if common is defined and common.get('post_login_message') %}
 nv set system message post-login '{{ common.get('post_login_message') | replace('{hostname}', hostname) | replace('{site}', common.get('site', 'default')) | replace('{arch}', common.get('arch', '')) | replace("'", "'\\''") }}'
 {% endif %}
+nv set system security password-hardening expiration 180
+nv set system security password-hardening expiration-warning 15
+nv set system security password-hardening state enabled
 nv set system ssh-server state enabled
 
 #============================================================================
@@ -484,6 +492,13 @@ nv set vrf default router bgp peer-group overlay multihop-ttl 2
 nv set vrf default router bgp peer-group overlay remote-as {{ 'external' if (ew_tiers | default(tiers | default(1))) | int > 1 else 'internal' }}
 nv set vrf default router bgp peer-group overlay update-source lo
 nv set vrf default router bgp router-id {{ lo_ip.split('/')[0] }}
+{% if interfaces_down is defined and interfaces_down | length > 0 %}
+
+#============================================================================
+# Disabled Interfaces / Link State Down  (Wiremap Port Disabled - ADR-0143)
+#============================================================================
+nv set interface {{ interfaces_down }} link state down
+{% endif %}
 {% if custom_config is defined and custom_config %}
 
 #============================================================================

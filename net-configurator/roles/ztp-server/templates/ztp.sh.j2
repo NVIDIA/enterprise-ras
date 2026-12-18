@@ -24,8 +24,39 @@ function log() {
     fi
 }
 
+# ERA-219: with LDAP in the mgmt VRF only nslcd@mgmt may serve NSS. A
+# default-VRF nslcd.service takes the NSS socket and cannot reach LDAP.
+# Leaves nslcd.service disabled and stopped and nslcd@mgmt enabled and
+# running. Idempotent; runs after the apply. The ERR trap does not reach
+# commands inside a function (no errtrace), so each step checks its own
+# status and a failed one fails ZTP (ADR-0173).
+function nslcd_mgmt_failed() {
+    log "❌ ERROR: '$1' failed (exit $2); nslcd@mgmt is not the only NSS LDAP daemon; provisioning FAILED"
+    exit 1
+}
+
+function nslcd_mgmt_only() {
+    local nslcd_changed=0
+    if systemctl is-enabled --quiet nslcd.service 2>/dev/null || systemctl is-active --quiet nslcd.service 2>/dev/null; then
+        systemctl disable --now nslcd.service || nslcd_mgmt_failed "systemctl disable --now nslcd.service" "$?"
+        nslcd_changed=1
+    fi
+    if ! systemctl is-enabled --quiet nslcd@mgmt.service 2>/dev/null; then
+        systemctl enable nslcd@mgmt.service || nslcd_mgmt_failed "systemctl enable nslcd@mgmt.service" "$?"
+        nslcd_changed=1
+    fi
+    if [ "$nslcd_changed" = 1 ] || ! systemctl is-active --quiet nslcd@mgmt.service 2>/dev/null; then
+        systemctl restart nslcd@mgmt.service || nslcd_mgmt_failed "systemctl restart nslcd@mgmt.service" "$?"
+    fi
+    log "LDAP uses the mgmt VRF - nslcd.service disabled, nslcd@mgmt enabled and serving NSS"
+}
+
 function install_ldap_packages() {
     log "Checking if LDAP packages are needed..."
+    ldap_mgmt_vrf=0
+    if grep -qx "nv set system aaa ldap vrf mgmt" "$ztp_config_file" 2>/dev/null; then
+        ldap_mgmt_vrf=1
+    fi
     
     # Check if LDAP is configured in the downloaded config
     if grep -q "nv set system aaa ldap" "$ztp_config_file"; then
@@ -50,11 +81,13 @@ function install_ldap_packages() {
         if [ $? -eq 0 ]; then
             log "LDAP packages installed successfully"
             
+            if [ "$ldap_mgmt_vrf" != 1 ]; then
             # Enable and start nslcd service
             systemctl enable nslcd
             systemctl restart nslcd
             
             log "LDAP services enabled and started"
+            fi
         else
             log "WARNING: Failed to install LDAP packages - config may fail to apply"
             log "This can happen if the switch has no internet access"
@@ -82,9 +115,10 @@ function load_configuration() {
     : > /tmp/config-load.log
     : > /tmp/config-apply.log
     ztp_config_file=$(mktemp -t ztp-config.XXXXXX)
+    ztp_password_file=$(mktemp -t ztp-pw.XXXXXX)
     umask "$saved_umask"
-    trap 'rm -f "$ztp_config_file"' EXIT
-    trap 'rm -f "$ztp_config_file"; exit 1' INT TERM HUP
+    trap 'rm -f "$ztp_config_file" "$ztp_password_file"' EXIT
+    trap 'rm -f "$ztp_config_file" "$ztp_password_file"; exit 1' INT TERM HUP
 
     # Download CLI configuration
     if ! wget -qO "$ztp_config_file" "$cli_config_file"; then
@@ -94,41 +128,84 @@ function load_configuration() {
     fi
 
     log "CLI configuration downloaded successfully"
+
+    # The switch password is fetched, not rendered into this script (ERA-219),
+    # and removed after the post-apply check (or by the trap on any exit).
+    if ! wget -qO "$ztp_password_file" "http://${PROVISION_URL}/configs/switch-password"; then
+        rm -f "$ztp_config_file" "$ztp_password_file"
+        log "ERROR: Failed to download the switch password from the ZTP server"
+        exit 1
+    fi
     
     # Install LDAP packages if needed (before applying config)
     install_ldap_packages
     
-    # Source the CLI commands to load into pending config.
-    # Disable xtrace around the source: with 'set -x' (line 6) active, bash
-    # echoes every sourced command -- including secret-bearing NVUE lines such
-    # as 'nv set system aaa ldap secret ...' and the cumulus user password --
+    # Load the CLI commands into pending config in a child bash under errexit,
+    # so the FIRST rejected command stops staging and fails ZTP (ADR-0138).
+    # Sourcing it here inside 'if' ignored errexit and the ERR trap (line 17)
+    # for every command, so a rejected middle line still applied the rest.
+    # The child's ERR trap names the line number, never the command, which
+    # may carry a secret.
+    # Disable xtrace here: with 'set -x' (line 6) active, bash echoes
+    # secret-bearing commands (the cumulus password staged by stage_password)
     # to stderr, which exec(line 14) redirects into /var/log/autoprovision.
-    # Re-enable 'set -x' inside each branch; the ERR trap (line 17) is
-    # unaffected by 'set +x'. Source output goes only to config-load.log (not
-    # the journal); the apply step below still tees its errors normally since
-    # 'nv config apply' takes no secret arguments.
+    # Re-enable 'set -x' inside each branch. Load output goes only to
+    # config-load.log (not the journal); the apply step below still tees its
+    # errors normally since 'nv config apply' takes no secret arguments.
     log "Loading CLI configuration..."
+    password_already_current=0
     set +x
-    if source "$ztp_config_file" > /tmp/config-load.log 2>&1; then
+    if bash -c 'set -e; trap '\''echo "$0: line $LINENO: command exited $?; staging stopped" >&2'\'' ERR; . "$0"' \
+            "$ztp_config_file" > /tmp/config-load.log 2>&1 \
+            && stage_password >> /tmp/config-load.log 2>&1; then
         set -x
         rm -f "$ztp_config_file"
-        log "✅ CLI configuration loaded successfully"
+        if [ "$password_already_current" = 1 ]; then
+            log "✅ CLI configuration staged (cumulus password already verifies, not staged)"
+        else
+            log "✅ CLI configuration and cumulus password staged"
+        fi
 
         # Apply the configuration
         log "Applying configuration..."
-        if nv config apply -y 2>&1 | tee /tmp/config-apply.log; then
-            nv config save
+        # Test nv's status, not tee's: the password is applied here too.
+        nv config apply -y 2>&1 | tee /tmp/config-apply.log
+        apply_rc=${PIPESTATUS[0]}
+        if [ "$apply_rc" -eq 0 ]; then
+            # Inside a function the ERR trap does not fire (ADR-0173).
+            save_rc=0
+            nv config save || save_rc=$?
+            if [ "$save_rc" -ne 0 ]; then
+                log "❌ ERROR: 'nv config save' failed (exit ${save_rc}) after the apply; provisioning FAILED"
+                exit 1
+            fi
             log "Configuration applied and saved successfully"
+            if [ "$ldap_mgmt_vrf" = 1 ]; then nslcd_mgmt_only; fi
         else
             log "❌ ERROR: Configuration apply failed!"
             log "Apply errors:"
             cat /tmp/config-apply.log
             exit 1
         fi
+        if [ "$password_already_current" = 1 ]; then
+            log "cumulus password already correct before the apply; not staged again"
+        fi
+        # Postcondition (ADR-0078 D7d): DETECTION only. It reports that the
+        # password no longer verifies after the apply; it cannot restore access.
+        verify_rc=0
+        set +x
+        password_verifies || verify_rc=$?
+        set -x
+        if [ "$verify_rc" -ne 0 ]; then
+            log "❌ ERROR: the cumulus password does not verify after the apply (check exit ${verify_rc}); provisioning FAILED. This check detects lost password access; it does not restore it."
+            exit 1
+        fi
+        rm -f "$ztp_password_file"
+        log "cumulus password verifies after the apply"
     else
         set -x
-        rm -f "$ztp_config_file"
-        log "ERROR: Failed to load CLI configuration"
+        rm -f "$ztp_config_file" "$ztp_password_file"
+        log "ERROR: Failed to load CLI configuration or stage the cumulus password"
         # config-load.log may echo a failed secret-bearing command, so do not
         # cat it back into the (logged) journal — point the operator at it.
         log "See /tmp/config-load.log on the switch for details."
@@ -192,46 +269,60 @@ function passwordless_sudo(){
     chmod 440 /etc/sudoers.d/10_cumulus
 }
 
-function set_password(){
-    log "Setting cumulus user password"
-    
-    # Use NVUE to set the password (works after NVUE config is applied)
-    log "Setting password via NVUE"
-    # Disable xtrace around the password command so 'set -x' (line 6) does not
-    # echo the plaintext password to stderr -> the systemd/ZTP journal. Errexit
-    # is unaffected. Re-enable immediately after.
+function password_verifies(){
+    # Exit 0 only if root's /etc/shadow entry for the switch user verifies the
+    # supplied password; 1 = it does not (also an unsupported hash format:
+    # crypt() returns NULL or "*0"), 2 = shadow or libcrypt unreadable. The
+    # password reaches python3 on stdin from the root-only file that
+    # load_configuration fetched (ERA-219: this script, which Cumulus keeps
+    # as a 0644 /var/lib/cumulus/ztp/ztp_script-<ts>, holds no password), so
+    # it is never in argv, and xtrace is off here; the caller turns it back on.
     set +x
-    nv set system aaa user {{ switch_user | default("cumulus") }} password {{ (switch_password | default("Cumu1usLinux!")) | quote }}
-    set -x
-    nv config apply -y 2>&1 | while read line; do log "  $line"; done
-    
-    if [ ${PIPESTATUS[0]} -eq 0 ]; then
-        log "✅ Password set successfully via NVUE"
-        return 0
-    else
-        log "⚠️  WARNING: Failed to set password via NVUE, trying fallback method"
-        
-        # Fallback to chpasswd if NVUE fails
-        if [ -f /etc/pam.d/common-password ]; then
-            cp /etc/pam.d/common-password /etc/pam.d/common-password.ztp-backup
-            sed -i 's/pam_pwhistory.so/# pam_pwhistory.so (disabled during ZTP)/' /etc/pam.d/common-password
-        fi
-        
-        # Disable xtrace so the plaintext user:password pair isn't echoed to
-        # the journal by 'set -x'; re-enable right after. Errexit stays on.
-        set +x
-        echo {{ ((switch_user | default("cumulus")) ~ ":" ~ (switch_password | default("Cumu1usLinux!"))) | quote }} | chpasswd 2>&1 | while read line; do log "  $line"; done
-        set -x
-        passwd -x 99999 {{ switch_user | default("cumulus") }} 2>&1 | while read line; do log "  $line"; done
-        
-        # Restore PAM config if backup exists
-        if [ -f /etc/pam.d/common-password.ztp-backup ]; then
-            mv /etc/pam.d/common-password.ztp-backup /etc/pam.d/common-password
-        fi
-        
-        log "✅ Password set via fallback method"
+    python3 -c '
+import hmac, sys
+user, path = sys.argv[1], sys.argv[2]
+pw = sys.stdin.read()
+try:
+    with open(path) as f:
+        rows = [ln.rstrip("\n").split(":") for ln in f]
+    stored = next(r[1] for r in rows if r[0] == user and len(r) > 1)
+except (OSError, StopIteration):
+    sys.exit(2)
+if not stored.startswith("$"):
+    sys.exit(1)
+try:
+    import ctypes
+    lib = ctypes.CDLL("libcrypt.so.1")
+    lib.crypt.restype = ctypes.c_char_p
+    lib.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    raw = lib.crypt(pw.encode(), stored.encode())
+except OSError:
+    sys.exit(2)
+got = raw.decode() if raw else ""
+sys.exit(0 if hmac.compare_digest(got, stored) else 1)
+' {{ switch_user | default("cumulus") }} /etc/shadow < "$ztp_password_file"
+}
+
+function stage_password(){
+    # ADR-0078 D7d: a password that already verifies is not staged again.
+    # Re-provisioning from the same secrets.yml would otherwise be refused by
+    # the password-history rule inside this 'nv set' (measured on VX 5.18.3),
+    # before anything is applied. Anything else (rotation, a wrong or reused
+    # password) is staged and left to NVUE to accept or refuse.
+    #
+    # Stage the cumulus password in the same pending revision as the switch
+    # config, as its LAST 'nv set', so one 'nv config apply' writes both the
+    # config (password hardening enabled, ERA-201) and the password
+    # (playbooks/push-switch-configs.yml also stages it last). Called with its
+    # output in the root-only config-load.log; xtrace is turned off here too
+    # so the password is never traced, and the caller turns it back on.
+    if password_verifies; then
+        password_already_current=1
+        echo "cumulus password already verifies; not staged again"
         return 0
     fi
+    set +x
+    nv set system aaa user {{ switch_user | default("cumulus") }} password "$(< "$ztp_password_file")"
 }
 
 function ping_until_reachable(){
@@ -336,17 +427,15 @@ else
     log "Step 3: Topology verification disabled, skipping"
 {% endif %}
     
-    log "Step 4: Loading and applying switch configuration"
+    log "Step 4: Loading switch configuration and cumulus password, then applying both"
     load_configuration
     
-    log "Step 5: Setting password for cumulus user (AFTER config apply)"
-    set_password
     
 {% if ztp_enable_monitoring | default(false) %}
-    log "Step 6: Configuring monitoring and telemetry"
+    log "Step 5: Configuring monitoring and telemetry"
     configure_monitoring
 {% else %}
-    log "Step 6: Monitoring disabled, skipping"
+    log "Step 5: Monitoring disabled, skipping"
 {% endif %}
     
     log "=================================================="
